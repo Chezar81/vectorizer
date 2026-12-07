@@ -65,7 +65,7 @@ def ensure_compute_plan(
     if _active is not None and not force and preference is None and hardware is None:
         return _active
     pref = _coerce_mode(preference if preference is not None else _preference_from_env())
-    profile = hardware or probe_hardware(force=force)
+    profile = hardware or probe_hardware(force=force, include_gpu=pref != ComputeMode.CPU)
     plan = resolve_plan(pref, profile)
     apply_plan(plan)
     return plan
@@ -77,7 +77,7 @@ def apply_compute_preference(
     hardware: HardwareProfile | None = None,
 ) -> ComputePlan:
     """Re-resolve from a user preference and activate it."""
-    return ensure_compute_plan(preference, hardware=hardware, force=True)
+    return ensure_compute_plan(preference, hardware=hardware)
 
 
 def resolve_plan(preference: ComputeMode | str, hardware: HardwareProfile) -> ComputePlan:
@@ -109,7 +109,7 @@ def recommend_plan(hardware: HardwareProfile) -> ComputePlan:
             use_gpu_raster=True,
             reason=(
                 f"Usable {name} with CuPy — GPU for large raster colour maths, "
-                "CPU for contours and VTracer (best speed without changing path logic)."
+                "CPU for contours and VTracer."
             ),
             hardware=hardware,
             fallback_notes=hardware.warnings,
@@ -117,6 +117,7 @@ def recommend_plan(hardware: HardwareProfile) -> ComputePlan:
     notes = list(hardware.warnings)
     if any(g.backend == "cuda" for g in hardware.gpus) and not hardware.cupy_available:
         notes.append(hardware.cupy_notes or "CUDA GPU seen but CuPy is not ready.")
+        notes.extend(g.notes for g in hardware.gpus if g.backend == "cuda" and g.notes)
     if any(g.backend == "metal" for g in hardware.gpus):
         notes.append("Apple GPU present; Metal kernels are not implemented yet.")
     return _cpu_plan(
@@ -163,6 +164,11 @@ def gpu_raster_worthwhile(pixel_count: int, plan: ComputePlan | None = None) -> 
     plan = plan or active_plan()
     if plan is None or not plan.use_gpu_raster:
         return False
+    return gpu_raster_candidate(pixel_count)
+
+
+def gpu_raster_candidate(pixel_count: int) -> bool:
+    """Avoid initializing a GPU for work below the raster size threshold."""
     return int(pixel_count) >= _GPU_PIXEL_FLOOR
 
 
@@ -173,9 +179,9 @@ def _gpu_or_fallback(hardware: HardwareProfile, pref: ComputeMode) -> ComputePla
         return ComputePlan(
             preference=pref,
             effective=ComputeMode.GPU,
-            cpu_threads=max(1, min(2, _thread_budget(hardware))),
+            cpu_threads=_thread_budget(hardware),
             use_gpu_raster=True,
-            reason=f"User selected GPU — dense raster maths on {name}; light CPU assist.",
+            reason=f"User selected GPU — dense raster maths on {name}; CPU for tracing.",
             hardware=hardware,
             fallback_notes=hardware.warnings,
         )

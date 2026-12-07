@@ -400,6 +400,7 @@ class BatchDialog(QDialog):
         if not isinstance(summary, BatchSummary):
             return
         summary_path = f"{summary.job.get('output_dir')}/batch_summary.json"
+        warning_count = sum(bool(result.warnings) for result in summary.results)
         self.status.setText(
             tf(
                 "Done. OK={ok} failed={failed} skipped={skipped}. Summary: {summary}",
@@ -409,16 +410,22 @@ class BatchDialog(QDialog):
                 summary=summary_path,
             )
         )
+        message = tf(
+            "Processed with {ok} ok, {failed} failed, {skipped} skipped.\n"
+            "Summary written next to the outputs.",
+            ok=summary.ok_count,
+            failed=summary.fail_count,
+            skipped=summary.skip_count,
+        )
+        if warning_count:
+            message += "\n" + tf(
+                "{count} file(s) have warnings; see the summary.",
+                count=warning_count,
+            )
         QMessageBox.information(
             self,
             t("Batch complete"),
-            tf(
-                "Processed with {ok} ok, {failed} failed, {skipped} skipped.\n"
-                "Summary written next to the outputs.",
-                ok=summary.ok_count,
-                failed=summary.fail_count,
-                skipped=summary.skip_count,
-            ),
+            message,
         )
 
     def _on_failed(self, message: str) -> None:

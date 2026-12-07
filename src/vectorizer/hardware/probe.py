@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -9,6 +10,8 @@ import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+_DRM_PATH = Path("/sys/class/drm")
 
 
 @dataclass(frozen=True)
@@ -20,6 +23,7 @@ class GpuInfo:
     memory_mib: int | None = None
     usable: bool = False
     notes: str = ""
+    device_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -41,7 +45,7 @@ class HardwareProfile:
 
     @property
     def best_gpu(self) -> GpuInfo | None:
-        usable = [g for g in self.gpus if g.usable]
+        usable = [g for g in self.gpus if g.usable and g.backend == "cuda"]
         if not usable:
             return None
         usable.sort(key=lambda g: (g.memory_mib or 0), reverse=True)
@@ -67,26 +71,38 @@ class HardwareProfile:
         return " · ".join(parts)
 
 
-def probe_hardware(*, force: bool = False) -> HardwareProfile:
+def probe_hardware(*, force: bool = False, include_gpu: bool = True) -> HardwareProfile:
     """Return a cached hardware snapshot. Pass force=True to re-probe."""
     if force:
         _probe_hardware_cached.cache_clear()
-    return _probe_hardware_cached()
+    return _probe_hardware_cached(include_gpu)
 
 
-@lru_cache(maxsize=1)
-def _probe_hardware_cached() -> HardwareProfile:
+@lru_cache(maxsize=2)
+def _probe_hardware_cached(include_gpu: bool) -> HardwareProfile:
     warnings: list[str] = []
     logical = os.cpu_count() or 1
     physical = _physical_cpu_count(logical)
+    try:
+        logical = min(logical, len(os.sched_getaffinity(0))) or 1
+    except (AttributeError, OSError):
+        pass
+    physical = min(physical, logical)
     ram_mib = _ram_mib()
     gpus: list[GpuInfo] = []
-    gpus.extend(_probe_nvidia(warnings))
-    gpus.extend(_probe_metal())
-    cupy_ok, cupy_notes = _probe_cupy()
-    unique: dict[tuple[str, str], GpuInfo] = {}
+    cuda_gpus: list[GpuInfo] = []
+    cupy_notes = ""
+    if include_gpu:
+        cuda_gpus, cupy_notes = _probe_cupy()
+        gpus.extend(cuda_gpus)
+        if not cuda_gpus:
+            gpus.extend(_probe_nvidia(warnings))
+        gpus.extend(_probe_linux_graphics(warnings))
+        gpus.extend(_probe_metal(warnings))
+    cupy_ok = any(g.usable for g in cuda_gpus)
+    unique: dict[tuple[str, str, int | None], GpuInfo] = {}
     for gpu in gpus:
-        unique[(gpu.backend, gpu.name)] = gpu
+        unique[(gpu.backend, gpu.name, gpu.device_id)] = gpu
     return HardwareProfile(
         cpu_logical=logical,
         cpu_physical=physical,
@@ -154,15 +170,8 @@ def _probe_nvidia(warnings: list[str]) -> list[GpuInfo]:
             stderr=subprocess.STDOUT,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        warnings.append(f"NVIDIA GPU present but driver unusable ({exc}).")
-        return [
-            GpuInfo(
-                name="NVIDIA (driver unavailable)",
-                backend="cuda",
-                usable=False,
-                notes="nvidia-smi failed; install/load the proprietary driver to use CUDA.",
-            )
-        ]
+        warnings.append(f"Could not inspect NVIDIA devices with nvidia-smi ({exc}).")
+        return []
     gpus: list[GpuInfo] = []
     for line in out.splitlines():
         parts = [p.strip() for p in line.split(",")]
@@ -178,38 +187,96 @@ def _probe_nvidia(warnings: list[str]) -> list[GpuInfo]:
                 name=name,
                 backend="cuda",
                 memory_mib=mem,
-                usable=True,
+                usable=False,
                 notes=f"driver {parts[2]}" if len(parts) > 2 and parts[2] else "",
             )
         )
     return gpus
 
 
-def _probe_metal() -> list[GpuInfo]:
+def _probe_linux_graphics(warnings: list[str]) -> list[GpuInfo]:
+    if platform.system() != "Linux":
+        return []
+    devices: list[GpuInfo] = []
+    for card in _DRM_PATH.glob("card[0-9]*"):
+        if not card.name[4:].isdigit():
+            continue
+        try:
+            vendor = (card / "device/vendor").read_text(encoding="ascii").strip().lower()
+            device = (card / "device/device").read_text(encoding="ascii").strip()
+        except OSError as exc:
+            warnings.append(f"Could not inspect graphics device {card.name}: {exc}")
+            continue
+        name = {"0x1002": "AMD", "0x8086": "Intel"}.get(vendor)
+        if name:
+            devices.append(GpuInfo(
+                name=f"{name} GPU ({card.name}, PCI {device})",
+                backend="unknown",
+                notes="GPU compute is not implemented for this device.",
+            ))
+    return devices
+
+
+def _probe_metal(warnings: list[str]) -> list[GpuInfo]:
     if platform.system() != "Darwin":
         return []
-    # Vectorizer has no Metal kernels yet; report presence for honesty.
-    return [
-        GpuInfo(
-            name="Apple GPU",
-            backend="metal",
-            usable=False,
-            notes="Metal is present but Vectorizer has no Metal raster kernels yet.",
+    try:
+        output = subprocess.check_output(
+            ["system_profiler", "SPDisplaysDataType", "-json"],
+            text=True, timeout=5, stderr=subprocess.STDOUT,
         )
-    ]
+        data = json.loads(output)
+        if not isinstance(data, dict) or not isinstance(data.get("SPDisplaysDataType"), list):
+            raise ValueError("unexpected graphics information")
+        displays = data.get("SPDisplaysDataType", [])
+        return [
+            GpuInfo(
+                name=str(item.get("sppci_model") or item.get("_name") or "macOS GPU"),
+                backend="metal",
+                notes="Metal raster kernels are not implemented yet.",
+            )
+            for item in displays if isinstance(item, dict)
+        ]
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as exc:
+        warnings.append(f"Could not inspect macOS graphics devices: {exc}")
+        return []
 
 
-def _probe_cupy() -> tuple[bool, str]:
+def _probe_cupy() -> tuple[list[GpuInfo], str]:
     try:
         import cupy  # type: ignore
-    except Exception as exc:  # noqa: BLE001 — optional accelerator
-        return False, f"CuPy not available ({type(exc).__name__})."
+    except (ImportError, OSError) as exc:
+        return [], f"CuPy not available ({type(exc).__name__})."
+    if cupy.cuda.runtime.is_hip:
+        return [], "CuPy ROCm is not supported by the CUDA acceleration path."
     try:
         device_count = int(cupy.cuda.runtime.getDeviceCount())
-        if device_count < 1:
-            return False, "CuPy imported but no CUDA device is visible."
-        _ = cupy.zeros((4,), dtype=cupy.float32)
-        cupy.cuda.Stream.null.synchronize()
-        return True, f"CuPy {getattr(cupy, '__version__', '?')} · {device_count} device(s)"
-    except Exception as exc:  # noqa: BLE001
-        return False, f"CuPy import ok but CUDA runtime failed ({exc})."
+    except (RuntimeError, OSError) as exc:
+        return [], f"CuPy import ok but CUDA runtime failed ({exc})."
+    if device_count < 1:
+        return [], "CuPy imported but no CUDA device is visible."
+    devices: list[GpuInfo] = []
+    for device_id in range(device_count):
+        try:
+            props = cupy.cuda.runtime.getDeviceProperties(device_id)
+            raw_name = props["name"]
+            name = raw_name.decode("utf-8", errors="replace") if isinstance(raw_name, bytes) else str(raw_name)
+            with cupy.cuda.Device(device_id):
+                cupy.zeros((4,), dtype=cupy.float32)
+                cupy.cuda.get_current_stream().synchronize()
+            devices.append(GpuInfo(
+                name=name,
+                backend="cuda",
+                memory_mib=int(props["totalGlobalMem"]) // (1024 * 1024),
+                usable=True,
+                device_id=device_id,
+            ))
+        except (RuntimeError, MemoryError, OSError) as exc:
+            devices.append(GpuInfo(
+                name=f"CUDA device {device_id}",
+                backend="cuda",
+                usable=False,
+                notes=f"CUDA device test failed: {exc}",
+                device_id=device_id,
+            ))
+    return devices, f"CuPy {getattr(cupy, '__version__', '?')} · {device_count} device(s)"

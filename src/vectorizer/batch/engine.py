@@ -63,6 +63,7 @@ class BatchResult:
     original_height: int = 0
     working_width: int = 0
     working_height: int = 0
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -114,6 +115,8 @@ class BatchSummary:
         for r in self.results:
             status = "skipped" if r.skipped else ("ok" if r.ok else "failed")
             detail = ", ".join(r.outputs) if r.ok else (r.error or "")
+            if r.warnings:
+                detail += " " + "; ".join(r.warnings)
             if r.working_width and (
                 r.original_width != r.working_width or r.original_height != r.working_height
             ):
@@ -284,6 +287,7 @@ def _process_one(source: Path, job: BatchJob) -> BatchResult:
                 seconds=time.time() - t0,
                 path_count=traced.document.path_count,
                 error="All outputs already existed (collision=skip).",
+                warnings=list(traced.warnings),
                 **size,
             )
         return BatchResult(
@@ -292,6 +296,7 @@ def _process_one(source: Path, job: BatchJob) -> BatchResult:
             outputs=outputs,
             path_count=traced.document.path_count,
             seconds=time.time() - t0,
+            warnings=list(traced.warnings),
             **size,
         )
     except (ImageLoadError, TraceError, ExportError, VectorizerError, ValueError, OSError) as exc:
