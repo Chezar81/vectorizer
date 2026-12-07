@@ -22,6 +22,7 @@ from vectorizer.gui.preferences import (
     save_preferences,
     write_preferences_file,
 )
+from vectorizer.hardware.policy import ComputeMode
 
 
 @pytest.fixture(scope="module")
@@ -265,6 +266,7 @@ def test_preferences_dialog_save_and_load_shows_form(
     assert dialog.fmt_pdf.isChecked() is False
 
     dialog.fmt_pdf.setChecked(True)
+    dialog.compute_mode.setCurrentIndex(dialog.compute_mode.findData(ComputeMode.CPU))
     dialog.session_steps.setValue(22)
     dialog.export_dir.setText("/tmp/shown-exports")
     dest = tmp_path / "shown.json"
@@ -279,6 +281,7 @@ def test_preferences_dialog_save_and_load_shows_form(
     assert current_preferences().session_history_steps == 12
     written = json.loads(dest.read_text(encoding="utf-8"))
     assert written["preferences"]["export_pdf"] is True
+    assert written["preferences"]["compute_mode"] == "cpu"
     assert written["preferences"]["session_history_steps"] == 22
     assert written["preferences"]["export_dir"] == "/tmp/shown-exports"
     assert "shown.json" in dialog._file_status.text()
@@ -293,6 +296,7 @@ def test_preferences_dialog_save_and_load_shows_form(
     )
     dialog._load_from_file()
     assert dialog.fmt_pdf.isChecked() is True
+    assert dialog.compute_mode.currentData() == ComputeMode.CPU
     assert dialog.session_steps.value() == 22
     assert dialog.export_dir.text() == "/tmp/shown-exports"
     assert "Press OK to apply" in dialog._file_status.text()
@@ -302,6 +306,31 @@ def test_preferences_dialog_save_and_load_shows_form(
     assert current_preferences().export_pdf is True
     assert current_preferences().session_history_steps == 22
     assert current_preferences().workflow == WorkflowMode.BASIC
+    assert current_preferences().compute_mode == ComputeMode.CPU
+    assert load_preferences().compute_mode == ComputeMode.CPU
+    dialog.close()
+
+
+def test_compute_mode_preview_and_refresh(isolated_prefs, monkeypatch) -> None:
+    from vectorizer.gui.preferences_dialog import PreferencesDialog
+    from vectorizer.hardware.probe import GpuInfo, HardwareProfile
+
+    calls = []
+
+    def fake_probe(*, force=False, include_gpu=True):
+        calls.append((force, include_gpu))
+        gpus = (GpuInfo("Test GPU", "cuda", 4096, True, device_id=0),) if include_gpu else ()
+        return HardwareProfile(8, 4, 8192, "test", gpus, include_gpu)
+
+    monkeypatch.setattr("vectorizer.gui.preferences_dialog.probe_hardware", fake_probe)
+    dialog = PreferencesDialog()
+    dialog.compute_mode.setCurrentIndex(dialog.compute_mode.findData(ComputeMode.GPU))
+    assert "Test GPU" in dialog.compute_status.text()
+    assert current_preferences().compute_mode == ComputeMode.AUTO
+    dialog.refresh_hardware.click()
+    assert calls[-1] == (True, True)
+    dialog.compute_mode.setCurrentIndex(dialog.compute_mode.findData(ComputeMode.CPU))
+    assert calls[-1] == (False, False)
     dialog.close()
 
 

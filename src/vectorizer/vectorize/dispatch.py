@@ -38,6 +38,25 @@ def trace_prepared(
     content_kind: str | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> TraceResult:
+    """Trace an image and include any hardware fallback warnings in the result."""
+    from vectorizer.hardware.accel import collect_acceleration_failures
+
+    with collect_acceleration_failures() as failures:
+        result = _trace_prepared(
+            image, settings, soft_source=soft_source,
+            content_kind=content_kind, on_progress=on_progress,
+        )
+    return replace(result, warnings=result.warnings + tuple(failures))
+
+
+def _trace_prepared(
+    image: Image.Image,
+    settings: TraceSettings,
+    *,
+    soft_source: Image.Image | None = None,
+    content_kind: str | None = None,
+    on_progress: ProgressCallback | None = None,
+) -> TraceResult:
     """Trace `image` with the engine selected by `settings`.
 
     Blended artwork uses soft-coverage iso-contours. When `soft_source` is set
@@ -99,7 +118,7 @@ def trace_prepared(
             and image.width * image.height >= 180_000
             and validated.target_colors == 0
         )
-        if large_cel:
+        if large_cel and palette:
             try:
                 report(STAGE_CONTOURS, 0.28)
                 boundary = CelBoundaryTracer().trace(
@@ -399,7 +418,7 @@ def _vtracer_input(
     # living-room cels only get a light fill cleanup — rebaking ink opened
     # outline gaps and raised reconstruction error.
     cel_ink = bool(palette and _palette_has_cel_ink(palette) and settings.target_colors == 0)
-    if cel_ink and settings.filter_speckle <= 1:
+    if cel_ink and palette and settings.filter_speckle <= 1:
         from vectorizer.raster.preprocess import prepare_cel_ink
 
         ink = _darkest_palette_rgb(palette)
@@ -418,7 +437,7 @@ def _vtracer_input(
         remaps=settings.palette_remaps,
         chroma_weight=1.35 if cel_ink else 1.0,
     )
-    if cel_ink:
+    if cel_ink and palette:
         from vectorizer.raster.preprocess import cleanup_cel_fills
 
         return cleanup_cel_fills(snapped, ink_rgb=_darkest_palette_rgb(palette))

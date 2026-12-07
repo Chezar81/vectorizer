@@ -62,6 +62,30 @@ def test_batch_continue_on_error(tmp_path: Path, fixtures: dict[str, Path]) -> N
     assert (out / "good.svg").is_file()
 
 
+def test_batch_preserves_trace_warnings(tmp_path: Path, fixtures: dict[str, Path], monkeypatch) -> None:
+    import json
+    from dataclasses import replace
+
+    import vectorizer.batch.engine as engine
+
+    original = engine.run_trace_sync
+
+    def trace(*args, **kwargs):
+        return replace(original(*args, **kwargs), warnings=("GPU failed; using CPU",))
+
+    monkeypatch.setattr(engine, "run_trace_sync", trace)
+    job = BatchJob(
+        inputs=(fixtures["mono_logo.png"],),
+        output_dir=tmp_path / "out",
+        settings=TraceSettings(colormode=ColorMode.BINARY).validated(),
+    )
+    summary = run_batch(job)
+    assert summary.results[0].warnings == ["GPU failed; using CPU"]
+    data = json.loads((job.output_dir / "batch_summary.json").read_text())
+    assert data["results"][0]["warnings"] == ["GPU failed; using CPU"]
+    assert "GPU failed; using CPU" in (job.output_dir / "batch_summary.md").read_text()
+
+
 def test_batch_unicode_names(tmp_path: Path, fixtures: dict[str, Path]) -> None:
     src = tmp_path / "logo 测试.png"
     src.write_bytes(fixtures["mono_logo.png"].read_bytes())

@@ -46,6 +46,8 @@ from vectorizer.gui.preferences import (
     save_preferences,
     write_preferences_file,
 )
+from vectorizer.hardware.policy import ComputeMode, resolve_plan
+from vectorizer.hardware.probe import probe_hardware
 from vectorizer.presets import list_presets
 
 
@@ -99,6 +101,17 @@ class PreferencesDialog(QDialog):
         self.auto_quality.addItem("", AutomaticQuality.BALANCED)
         self.auto_quality.addItem("", AutomaticQuality.HIGH)
         self.auto_quality.setMinimumWidth(180)
+
+        self.compute_mode = QComboBox()
+        self.compute_mode.addItem("", ComputeMode.AUTO)
+        self.compute_mode.addItem("", ComputeMode.CPU)
+        self.compute_mode.addItem("", ComputeMode.GPU)
+        self.compute_mode.addItem("", ComputeMode.HYBRID)
+        self.compute_status = QLabel()
+        self.compute_status.setWordWrap(True)
+        self.refresh_hardware = QPushButton()
+        self.refresh_hardware.clicked.connect(lambda: self._refresh_compute_status(force=True))
+        self.compute_mode.currentIndexChanged.connect(self._refresh_compute_status)
 
         self.export_dir = QLineEdit(prefs.export_dir)
         self.browse_export = QPushButton()
@@ -180,6 +193,7 @@ class PreferencesDialog(QDialog):
         for combo in (
             self.workflow,
             self.auto_quality,
+            self.compute_mode,
             self.last_preset,
             self.batch_collision,
             self.png_bg,
@@ -286,11 +300,23 @@ class PreferencesDialog(QDialog):
         hist_form.addRow(self._max_side_label, self.max_side)
         self._history_box = history
 
+        compute = QGroupBox()
+        compute_form = _comfortable_form(compute)
+        self._compute_label = QLabel()
+        self._compute_hint = QLabel()
+        self._compute_hint.setWordWrap(True)
+        compute_form.addRow(self._compute_label, self.compute_mode)
+        compute_form.addRow(self._compute_hint)
+        compute_form.addRow(self.compute_status)
+        compute_form.addRow(self.refresh_hardware)
+        self._compute_box = compute
+
         self.tabs = QTabWidget()
         self.tabs.addTab(_tab_page(defaults), "")
         self.tabs.addTab(_tab_page(formats, png, svg_box, cad_box), "")
         self.tabs.addTab(_tab_page(batch), "")
         self.tabs.addTab(_tab_page(history, tools), "")
+        self.tabs.addTab(_tab_page(compute), "")
 
         self.save_file_btn = QPushButton()
         self.load_file_btn = QPushButton()
@@ -356,6 +382,7 @@ class PreferencesDialog(QDialog):
         self.tabs.setTabText(1, t("Export"))
         self.tabs.setTabText(2, t("Batch"))
         self.tabs.setTabText(3, t("Advanced"))
+        self.tabs.setTabText(4, t("Performance"))
         self.save_file_btn.setText(t("&Save to file"))
         self.load_file_btn.setText(t("&Load from file"))
         self.reset_btn.setText(t("&Reset Preferences"))
@@ -383,6 +410,23 @@ class PreferencesDialog(QDialog):
                 (t("High detail"), AutomaticQuality.HIGH),
             ),
         )
+        self._compute_box.setTitle(t("Hardware acceleration"))
+        self._compute_label.setText(t("Compute mode"))
+        self.refresh_hardware.setText(t("Detect hardware again"))
+        self._compute_hint.setText(t(
+            "CUDA can accelerate large-image colour processing; tracing still uses the CPU. "
+            "The GPU may be activated during detection. Other GPUs currently use the CPU."
+        ))
+        self._set_combo_labels(
+            self.compute_mode,
+            (
+                (t("Automatic"), ComputeMode.AUTO),
+                (t("CPU only"), ComputeMode.CPU),
+                (t("Prefer GPU"), ComputeMode.GPU),
+                (t("CPU + GPU"), ComputeMode.HYBRID),
+            ),
+        )
+        self._refresh_compute_status()
         if self.last_preset.count() > 0 and self.last_preset.itemData(0) == "":
             self.last_preset.setItemText(0, t("(none)"))
 
@@ -502,6 +546,7 @@ class PreferencesDialog(QDialog):
     def _apply_values(self, prefs: AppPreferences) -> None:
         self._select_data(self.workflow, prefs.workflow)
         self._select_data(self.auto_quality, prefs.automatic_quality)
+        self._select_data(self.compute_mode, prefs.compute_mode)
         self.export_dir.setText(prefs.export_dir)
         self.fmt_svg.setChecked(prefs.export_svg)
         self.fmt_pdf.setChecked(prefs.export_pdf)
@@ -558,6 +603,7 @@ class PreferencesDialog(QDialog):
         return AppPreferences(
             workflow=self.workflow.currentData(),
             automatic_quality=self.auto_quality.currentData(),
+            compute_mode=self.compute_mode.currentData(),
             export_dir=self.export_dir.text().strip(),
             export_svg=self.fmt_svg.isChecked(),
             export_pdf=self.fmt_pdf.isChecked(),
@@ -682,6 +728,7 @@ class PreferencesDialog(QDialog):
         for combo in (
             self.workflow,
             self.auto_quality,
+            self.compute_mode,
             self.last_preset,
             self.batch_collision,
             self.png_bg,
@@ -731,6 +778,36 @@ class PreferencesDialog(QDialog):
         lines = self.dxf_mode.currentData() == DxfCurveMode.LINES
         self.dxf_density.setEnabled(lines)
         self._dxf_density_label.setEnabled(lines)
+
+    def _refresh_compute_status(self, *_args: object, force: bool = False) -> None:
+        mode = ComputeMode(self.compute_mode.currentData())
+        hardware = probe_hardware(force=force, include_gpu=mode != ComputeMode.CPU)
+        plan = resolve_plan(mode, hardware)
+        text = tf(
+            "CPU: {cores} cores / {threads} logical processors; thread budget: {budget}.",
+            cores=hardware.cpu_physical, threads=hardware.cpu_logical,
+            budget=plan.cpu_threads,
+        )
+        if mode == ComputeMode.CPU:
+            text += "\n" + t("CPU only; GPU detection is skipped.")
+        elif plan.use_gpu_raster:
+            gpu = hardware.best_gpu
+            text += "\n" + tf(
+                "GPU available: {name}. Large-image colour processing may use CUDA.",
+                name=gpu.name if gpu else "CUDA",
+            )
+        else:
+            text += "\n" + t("No usable CUDA GPU found; processing uses the CPU.")
+            if hardware.gpus:
+                text += "\n" + tf(
+                    "Detected devices: {devices}.",
+                    devices=", ".join(gpu.name for gpu in hardware.gpus),
+                )
+            if hardware.cupy_notes:
+                text += "\n" + hardware.cupy_notes
+        if plan.fallback_notes:
+            text += "\n" + "\n".join(plan.fallback_notes)
+        self.compute_status.setText(text)
 
     def _sync_gap_rows(self) -> None:
         show = self.svg_style.currentData() in {

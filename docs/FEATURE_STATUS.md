@@ -51,7 +51,8 @@ comparison views, presets, PDF/PNG, segmentation editor, `.vproj` projects are
 | AppImage | planned | Not claimed ready until built+launched on Mint |
 | Native Adobe `.ai` | unsupported | Will not rename SVG/PDF to `.ai` |
 | EMF export | unsupported | Windows GDI metafile; SVG/PDF/EPS cover the same apps |
-| GPU / cloud | unsupported | Offline CPU-only |
+| GPU acceleration | partial | Optional CUDA/CuPy nearest-palette colour processing; tracing remains CPU-based. AMD and Metal compute unsupported |
+| Cloud | unsupported | Offline processing only |
 
 ## Vector Magic parity (quality / UX)
 

@@ -33,7 +33,7 @@ Developed and tested on:
 - Linux Mint 22.3 (Zena), Cinnamon, Ubuntu noble base
 - Desktop theme: **Mint-Y-Aqua** (accent `#1f9ede`)
 - Python 3.12.3 from the system interpreter
-- CPU-only (no GPU required)
+- CPU processing works without a GPU; CUDA acceleration is optional
 - No cloud APIs, accounts, telemetry, or runtime downloads
 
 ## Setup (project-local virtualenv)
@@ -97,6 +97,30 @@ python -m vectorizer --batch path/to/images --outdir path/to/out --formats svg,p
 | Inkscape | EPS export only (detected at runtime; UI disables if missing) |
 
 DXF does not need Inkscape. See `docs/DXF_NOTES.md`.
+
+## Hardware acceleration
+
+Preferences → Performance offers Automatic, CPU only, Prefer GPU, and CPU +
+GPU. Automatic uses a tested CUDA device when CuPy is available; otherwise
+processing uses the CPU. CPU only skips GPU detection. Detecting CUDA devices
+may wake a sleeping GPU. Hardware can be re-detected in Preferences after a
+driver or device change.
+NVIDIA devices are checked through CUDA/CuPy; Linux also reports AMD and Intel
+DRM devices when available, and macOS reports graphics devices via
+`system_profiler`. Detection may be incomplete on unsupported configurations.
+
+The optional CUDA path accelerates nearest-palette colour calculations on
+images of at least 400,000 pixels. Contour tracing, VTracer, and the rest of
+the pipeline still use the CPU in every mode. The threshold is a heuristic,
+not a performance guarantee; GPU acceleration does not increase tracing
+quality. CUDA errors fall back to CPU and are reported in trace warnings.
+Batch processing remains sequential.
+
+For a source/virtualenv installation, install a CuPy package compatible with
+the NVIDIA driver and CUDA runtime separately (see the
+[CuPy installation guide](https://docs.cupy.dev/en/stable/install.html)).
+The standard installers do not bundle CuPy. AMD and Apple GPU compute backends
+are not implemented; these systems use the CPU.
 
 ## Tests
 

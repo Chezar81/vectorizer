@@ -47,6 +47,33 @@ _DE: dict[str, str] = {
     "Export": "Export",
     "Batch": "Stapel",
     "Advanced": "Erweitert",
+    "Performance": "Leistung",
+    "Hardware acceleration": "Hardwarebeschleunigung",
+    "Compute mode": "Rechenmodus",
+    "Detect hardware again": "Hardware erneut erkennen",
+    "CPU only": "Nur CPU",
+    "Prefer GPU": "GPU bevorzugen",
+    "CPU + GPU": "CPU + GPU",
+    "CUDA can accelerate large-image colour processing; tracing still uses the CPU. "
+    "The GPU may be activated during detection. Other GPUs currently use the CPU.": (
+        "CUDA kann die Farbverarbeitung großer Bilder beschleunigen; das Nachzeichnen "
+        "nutzt weiterhin die CPU. Die GPU kann bei der Erkennung aktiviert werden. "
+        "Andere GPUs nutzen derzeit die CPU."
+    ),
+    "CPU: {cores} cores / {threads} logical processors; thread budget: {budget}.": (
+        "CPU: {cores} Kerne / {threads} logische Prozessoren; Thread-Budget: {budget}."
+    ),
+    "CPU only; GPU detection is skipped.": "Nur CPU; GPU-Erkennung wird übersprungen.",
+    "GPU available: {name}. Large-image colour processing may use CUDA.": (
+        "GPU verfügbar: {name}. Die Farbverarbeitung großer Bilder kann CUDA nutzen."
+    ),
+    "No usable CUDA GPU found; processing uses the CPU.": (
+        "Keine nutzbare CUDA-GPU gefunden; die Verarbeitung nutzt die CPU."
+    ),
+    "Detected devices: {devices}.": "Erkannte Geräte: {devices}.",
+    "{count} file(s) have warnings; see the summary.": (
+        "{count} Datei(en) mit Warnungen; siehe Zusammenfassung."
+    ),
     "Layout": "Anordnung",
     "Wipe": "Wischer",
     "Result colors": "Ergebnis-Farben",
