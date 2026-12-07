@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from vectorizer.errors import ImageLoadError
 from vectorizer.raster.loader import load_image, load_image_from_bytes
@@ -57,3 +59,35 @@ def test_load_from_bytes(fixtures: dict[str, Path]) -> None:
     loaded = load_image_from_bytes(data)
     assert loaded.file_size == len(data)
     assert loaded.image.size[0] > 0
+
+
+def test_bytes_preserve_format_and_only_report_actual_orientation() -> None:
+    data = io.BytesIO()
+    Image.new("RGB", (4, 2), "red").save(data, format="JPEG")
+
+    loaded = load_image_from_bytes(data.getvalue())
+
+    assert loaded.source_format == "JPEG"
+    assert loaded.original_mode == "RGB"
+    assert not any("EXIF orientation" in note for note in loaded.notes)
+
+
+def test_file_format_does_not_depend_on_extension(tmp_path: Path) -> None:
+    path = tmp_path / "image.png"
+    Image.new("RGB", (4, 2), "red").save(path, format="JPEG")
+
+    assert load_image(path).source_format == "JPEG"
+
+
+def test_bytes_report_and_apply_exif_orientation() -> None:
+    image = Image.new("RGB", (4, 2), "red")
+    exif = Image.Exif()
+    exif[274] = 6
+    data = io.BytesIO()
+    image.save(data, format="JPEG", exif=exif)
+
+    loaded = load_image_from_bytes(data.getvalue())
+
+    assert loaded.source_format == "JPEG"
+    assert loaded.image.size == (2, 4)
+    assert "Applied EXIF orientation." in loaded.notes

@@ -86,7 +86,13 @@ Tracing runs in `python -m vectorizer.jobs.trace_worker` so:
 - a generation token drops stale results
 
 Workers emit NDJSON progress lines on stdout (`{"type":"progress",…}`).
-The GUI shows a determinate overlay with stage text and an ETA estimate.
+The GUI shows the reported progress with stage text and an ETA estimate; elapsed
+time or previous runs never advance the progress bar on their own.
+Image analysis, palette suggestions, and segmentation construction run in a
+bounded background thread pool. Results from superseded image loads are
+discarded; image-dependent editing is disabled until preparation completes.
+File decoding, preview creation, and segmentation history snapshots still run
+on the GUI thread.
 
 ## Coordinates
 

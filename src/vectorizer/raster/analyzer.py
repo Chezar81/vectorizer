@@ -85,6 +85,8 @@ class ImageMetrics:
     # Share of locally flat pixels that still drift over a few dozen pixels.
     # High for smooth gradients that a 12-color probe mistakes for flat art.
     slow_ramp: float
+    # Share of near-neutral pixels that are close to black or white.
+    binary_tone_fraction: float
 
 
 @dataclass(frozen=True)
@@ -213,8 +215,7 @@ def analyze_image(
     *,
     quality: AutomaticQuality = AutomaticQuality.BALANCED,
 ) -> ImageAnalysis:
-    # Match preprocess: scrub chroma-key fringe, then bake near-black transparent
-    # mattes so icons classify as logos/binary instead of sparse illustrations.
+    # Match preprocess: scrub chroma-key fringe, then detect true black-matte icons.
     from vectorizer.raster.preprocess import scrub_chroma_key_alpha, solidify_black_matte
 
     scrubbed = scrub_chroma_key_alpha(image)
@@ -505,6 +506,7 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
     flat_mass, palette_estimate = _flat_mass_and_palette(rgb, unique, exact)
     ink_outline_score = _ink_outline_score(rgb, alpha if has_alpha else None)
     slow_ramp = _slow_ramp_fraction(rgb)
+    binary_tone_fraction = _binary_tone_fraction(rgb)
 
     return ImageMetrics(
         width=width,
@@ -527,6 +529,7 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
         flat_mass=flat_mass,
         ink_outline_score=ink_outline_score,
         slow_ramp=slow_ramp,
+        binary_tone_fraction=binary_tone_fraction,
     )
 
 
@@ -679,6 +682,19 @@ def _slow_ramp_fraction(rgb: Image.Image) -> float:
     )
     slow = (local <= 10) & (delta >= 18) & (delta <= 120)
     return float(slow.mean())
+
+
+def _binary_tone_fraction(rgb: Image.Image) -> float:
+    probe = _analysis_probe(rgb, max_side=256)
+    channels = np.asarray(probe, dtype=np.int16)
+    chroma = channels.max(axis=2) - channels.min(axis=2)
+    luma = (
+        0.299 * channels[..., 0]
+        + 0.587 * channels[..., 1]
+        + 0.114 * channels[..., 2]
+    )
+    near_ink_or_paper = (luma <= 24.0) | (luma >= 231.0)
+    return float(((chroma <= 6) & near_ink_or_paper).mean())
 
 
 def _corner_sharpness(rgb: Image.Image) -> float:
@@ -1286,6 +1302,18 @@ def _classify(m: ImageMetrics) -> ContentKind:
         effective = min(effective, unique) if unique <= 48 else effective
 
     if unique is not None and unique <= 2:
+        return ContentKind.BINARY_MARK
+
+    # Anti-aliased monochrome marks can have thousands of exact edge colours.
+    # A tiny solid palette and mostly neutral black/white tones still call for
+    # binary tracing, rather than treating those edge shades as separate inks.
+    if (
+        not m.has_alpha
+        and m.binary_tone_fraction >= 0.70
+        and m.palette_estimate <= 4
+        and m.corner_sharpness >= 0.55
+        and m.noise_score < 0.45
+    ):
         return ContentKind.BINARY_MARK
 
     # Thin strokes before pixel-art. Anti-aliasing pushes unique colors well

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from vectorizer.domain.settings import ColorMode, PathFitMode, TraceSettings
@@ -10,6 +12,7 @@ from vectorizer.project.io import ProjectData, load_project, save_project
 from vectorizer.raster.loader import load_image
 from vectorizer.segmentation.build import build_segmentation
 from vectorizer.segmentation.history import SegmentationHistory
+from vectorizer.segmentation.map import SegmentationMap
 from vectorizer.segmentation.ops import brush_stroke, flood_fill, remove_small_regions
 
 
@@ -27,6 +30,81 @@ def test_build_and_flood_fill_changes_map(fixtures: dict[str, Path]) -> None:
     edited = flood_fill(seg, px[0], px[1], (255, 0, 0, 255))
     assert edited.to_png_bytes() != before
     assert edited.pixel(px[0], px[1])[:3] == (255, 0, 0)
+
+
+def test_flood_fill_matches_four_connected_reference() -> None:
+    rng = np.random.default_rng(42)
+    labels = rng.integers(0, 3, size=(31, 47), dtype=np.uint8)
+    labels[3:25, 4:40] = 1
+    labels[10:20, 20] = 2
+    rgba = np.zeros((*labels.shape, 4), dtype=np.uint8)
+    rgba[..., 0] = labels
+    rgba[..., 3] = 255
+    source = SegmentationMap(Image.fromarray(rgba))
+    expected = rgba.copy()
+    color = (9, 8, 7, 128)
+    pending = deque([(4, 3)])
+    while pending:
+        x, y = pending.popleft()
+        if not (0 <= x < labels.shape[1] and 0 <= y < labels.shape[0]):
+            continue
+        if tuple(expected[y, x]) != (1, 0, 0, 255):
+            continue
+        expected[y, x] = color
+        pending.extend(((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)))
+
+    filled = flood_fill(source, 4, 3, color)
+
+    np.testing.assert_array_equal(np.asarray(filled.image), expected)
+    np.testing.assert_array_equal(np.asarray(source.image), rgba)
+
+
+def test_flood_fill_crosses_chunk_boundaries_and_hardens_soft_source() -> None:
+    image = Image.new("RGBA", (1200, 3), (10, 20, 30, 255))
+    image.putpixel((600, 1), (0, 0, 0, 0))
+    soft = Image.new("RGBA", image.size, (100, 110, 120, 255))
+    source = SegmentationMap(image, soft_source=soft)
+
+    filled = flood_fill(source, 0, 1, (1, 2, 3, 255))
+
+    assert filled.pixel(1199, 1) == (1, 2, 3, 255)
+    assert filled.pixel(600, 1) == (0, 0, 0, 0)
+    assert filled.soft_source is not None
+    assert filled.soft_source.getpixel((1199, 1)) == (1, 2, 3, 255)
+    assert filled.soft_source.getpixel((600, 1)) == (100, 110, 120, 255)
+    assert source.soft_source is not None
+    assert source.soft_source.getpixel((0, 1)) == (100, 110, 120, 255)
+
+
+def test_flood_fill_handles_fragmented_connected_region() -> None:
+    y, x = np.indices((50, 80))
+    connected = (y % 2 == 0) | (x % 2 == 0)
+    rgba = np.zeros((50, 80, 4), dtype=np.uint8)
+    rgba[..., 0] = connected
+    rgba[..., 3] = 255
+    source = SegmentationMap(Image.fromarray(rgba))
+
+    filled = flood_fill(source, 0, 0, (9, 8, 7, 255))
+
+    expected = rgba.copy()
+    expected[connected] = (9, 8, 7, 255)
+    np.testing.assert_array_equal(np.asarray(filled.image), expected)
+
+
+def test_harden_soft_only_updates_changed_rgba_pixels() -> None:
+    before = Image.new("RGBA", (3, 1), (10, 20, 30, 255))
+    hard = before.copy()
+    hard.putpixel((1, 0), (10, 20, 30, 128))
+    hard.putpixel((2, 0), (11, 20, 30, 255))
+    soft = Image.new("RGBA", (3, 1), (70, 80, 90, 100))
+    seg = SegmentationMap(hard, soft_source=soft)
+
+    seg.harden_soft_where_changed(before)
+
+    assert seg.soft_source is not None
+    assert seg.soft_source.getpixel((0, 0)) == (70, 80, 90, 100)
+    assert seg.soft_source.getpixel((1, 0)) == (10, 20, 30, 128)
+    assert seg.soft_source.getpixel((2, 0)) == (11, 20, 30, 255)
 
 
 def test_remove_small_regions(fixtures: dict[str, Path]) -> None:

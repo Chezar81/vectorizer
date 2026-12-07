@@ -35,14 +35,13 @@ BUILD="${ROOT}/build"
 STAGE="${DIST}/dmg-stage"
 APP_BUNDLE="${DIST}/${APP_NAME}.app"
 
-echo "==> Preparing venv"
+echo "==> Preparing venv (Essentials-only PySide6)"
 if [[ ! -x "${ROOT}/.venv/bin/python" ]]; then
   python3 -m venv "${ROOT}/.venv"
 fi
 # shellcheck disable=SC1091
 source "${ROOT}/.venv/bin/activate"
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev,packaging]"
+bash "${ROOT}/scripts/ensure-packaging-deps.sh"
 python "${ROOT}/scripts/make-icns.py"
 
 echo "==> Cleaning previous build"

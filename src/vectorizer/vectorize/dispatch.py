@@ -45,8 +45,8 @@ def trace_prepared(
     the anti-aliased original. Gradients use planar OKLab patches. Photographs
     posterize through VTracer.
 
-    `content_kind` is an optional analyzer hint from a prior GUI pass so the
-    worker can skip a second full analysis (especially gradient vs photo).
+    `content_kind` is an optional analyzer hint from a prior GUI pass. Non-gradient
+    hints skip the gradient analysis; gradients still need metrics for the gate.
     """
     report = on_progress or (lambda _stage, _fraction: None)
     report(STAGE_PREPARE, 0.02)
@@ -368,7 +368,11 @@ def _is_gradient_content(
     # Automatic re-analysis above is skipped — fetch metrics once so the
     # soft-field gate still runs.
     if metrics is None:
-        metrics = _automatic_analysis(image, settings).metrics
+        analysis = _automatic_analysis(image, settings)
+        kind = analysis.content_kind
+        metrics = analysis.metrics
+        if kind != ContentKind.GRADIENT:
+            return False
     # Soft still-life / wash: low flat_mass. Discrete or stepped colour
     # regions (flat_mass mid/high, sharper corners) posterize instead.
     if metrics.flat_mass >= 0.45:

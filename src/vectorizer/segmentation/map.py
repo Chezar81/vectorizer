@@ -80,11 +80,14 @@ class SegmentationMap:
         import numpy as np
 
         hard = np.asarray(self.image, dtype=np.uint8)
-        prev = np.asarray(before.convert("RGBA"), dtype=np.uint8)
+        previous = before if before.mode == "RGBA" else before.convert("RGBA")
+        prev = np.asarray(previous, dtype=np.uint8)
         if hard.shape != prev.shape:
             return
         soft = np.asarray(self.soft_source, dtype=np.uint8).copy()
-        changed = np.any(hard != prev, axis=-1)
+        changed = hard.view(np.uint32).reshape(hard.shape[:2]) != prev.view(
+            np.uint32
+        ).reshape(prev.shape[:2])
         soft[changed] = hard[changed]
         self.soft_source = Image.fromarray(soft, mode="RGBA")
 

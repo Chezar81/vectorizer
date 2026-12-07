@@ -862,7 +862,9 @@ def solidify_black_matte(image: Image.Image) -> Image.Image:
         opaque_luma = (
             0.299 * opaque[:, 0] + 0.587 * opaque[:, 1] + 0.114 * opaque[:, 2]
         )
-        dark_opaque_share = float((opaque_luma <= 55).mean())
+        opaque_chroma = opaque.max(axis=1) - opaque.min(axis=1)
+        # A dark-blue cutout is not a black-matte icon; require near-neutral ink.
+        dark_opaque_share = float(((opaque_luma <= 55) & (opaque_chroma <= 48)).mean())
         if dark_opaque_share < 0.55:
             return image.convert("RGBA")
         # Dark rounded badges (ChatGPT-style) already own most of the frame as

@@ -18,6 +18,8 @@ from vectorizer.raster.color import rgb_to_hex
 from vectorizer.vectorize.cel_boundary_trace import (
     CelBoundaryTracer,
     _absorb_small_components,
+    _component_bboxes,
+    _components_by_label,
     _ink_coverage_field,
     _label_palette,
     _merge_slivers,
@@ -29,6 +31,23 @@ from vectorizer.vectorize.cel_boundary_trace import (
     _stroke_families,
 )
 from vectorizer.vectorize.dispatch import trace_prepared
+
+
+def test_shared_component_map_matches_per_color_labels() -> None:
+    from vectorizer.raster.preprocess import _label_regions
+
+    rng = np.random.default_rng(42)
+    labels = rng.integers(-1, 5, size=(31, 43), dtype=np.int16)
+    labels[3:20, 7:25] = 2
+    labels[8:15, 11:17] = -1
+    for image in (labels, labels[:, ::2], np.full((3, 5), -1, dtype=np.int16)):
+        roots, grouped = _components_by_label(image)
+        for label in np.unique(image[image >= 0]):
+            mask = image == label
+            expected = _label_regions(mask)
+            np.testing.assert_array_equal(roots[mask], expected[mask])
+            assert grouped[int(label)] == _component_bboxes(expected)
+        assert np.all(roots[image < 0] == -1)
 
 
 def test_absorb_folds_freckle_into_neighbour() -> None:
@@ -56,10 +75,15 @@ def test_cel_boundary_traces_simple_cel_badge() -> None:
         palette=palette,
         apply_preprocess=False,
     ).validated()
-    result = CelBoundaryTracer().trace(image, settings, palette)
+    progress: list[tuple[str, float]] = []
+    result = CelBoundaryTracer().trace(
+        image, settings, palette, on_progress=lambda stage, fraction: progress.append((stage, fraction))
+    )
     assert result.backend_name == "cel_boundary"
     assert result.document.path_count >= 2
     assert "<svg" in result.document.raw_svg.lower()
+    assert {0.08, 0.10, 0.12, 0.14, 0.16}.issubset({fraction for _, fraction in progress})
+    assert all(a[1] <= b[1] for a, b in zip(progress, progress[1:]))
 
 
 def test_dispatch_routes_large_cel_photo_to_boundary(tmp_path: Path) -> None:

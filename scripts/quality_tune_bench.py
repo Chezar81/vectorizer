@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -24,8 +25,39 @@ SRC = ROOT / "test_pictures"
 OUT = ROOT / "benchmark_results" / "quality_tune"
 
 
-def _files() -> list[Path]:
-    return sorted(p for p in SRC.iterdir() if p.is_file() and not p.name.startswith("."))
+def _files(source_dir: Path) -> list[Path]:
+    image_suffixes = {
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp",
+        ".bmp",
+        ".gif",
+        ".tif",
+        ".tiff",
+        "",
+    }
+    return sorted(
+        p
+        for p in source_dir.iterdir()
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.suffix.lower() in image_suffixes
+    )
+
+
+def _resize_max(image: Image.Image, max_side: int) -> Image.Image:
+    if max_side <= 0 or max(image.size) <= max_side:
+        return image
+    scale = max_side / float(max(image.size))
+    size = tuple(max(1, round(dimension * scale)) for dimension in image.size)
+    return image.resize(size, Image.Resampling.LANCZOS)
+
+
+def _composite_on_white(rgba: np.ndarray, *, premultiplied: bool = False) -> np.ndarray:
+    alpha = rgba[..., 3:4] / 255.0
+    rgb = rgba[..., :3] if premultiplied else rgba[..., :3] * alpha
+    return rgb + 255.0 * (1.0 - alpha)
 
 
 def _rmse(original: Image.Image, svg: str, *, max_side: int = 512) -> float | None:
@@ -66,21 +98,34 @@ def _rmse(original: Image.Image, svg: str, *, max_side: int = 512) -> float | No
     rendered[..., 3] = bgra[..., 3]
     src_arr = np.asarray(src, dtype=np.float32)
     ren = rendered.astype(np.float32)
-    # Composite both on white so transparent logos compare fairly.
-    def _over_white(rgba: np.ndarray) -> np.ndarray:
-        a = rgba[..., 3:4] / 255.0
-        return rgba[..., :3] * a + 255.0 * (1.0 - a)
-
-    diff = _over_white(src_arr) - _over_white(ren)
+    # QImage stores the rendered pixels as premultiplied BGRA.
+    diff = _composite_on_white(src_arr) - _composite_on_white(
+        ren, premultiplied=True
+    )
     return float(np.sqrt((diff ** 2).mean()))
 
 
 def main() -> None:
-    trace = "--analyze-only" not in sys.argv
-    tag = "after" if "--after" in sys.argv else "before"
-    OUT.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--src", type=Path, default=SRC, help="directory of source images")
+    parser.add_argument("--out", type=Path, default=OUT, help="benchmark output directory")
+    parser.add_argument(
+        "--max-side",
+        type=int,
+        default=800,
+        help="maximum tracing dimension (0 keeps original dimensions)",
+    )
+    parser.add_argument("--after", action="store_true", help="write the after-results tag")
+    parser.add_argument(
+        "--analyze-only", action="store_true", help="skip tracing and SVG comparison"
+    )
+    args = parser.parse_args()
+
+    trace = not args.analyze_only
+    tag = "after" if args.after else "before"
+    args.out.mkdir(parents=True, exist_ok=True)
     rows = []
-    for path in _files():
+    for path in _files(args.src):
         row: dict = {"file": path.name}
         try:
             loaded = load_image(path)
@@ -137,8 +182,10 @@ def main() -> None:
             )
             if trace:
                 t1 = time.perf_counter()
+                trace_image = _resize_max(image, max(0, args.max_side))
+                row["trace_width"], row["trace_height"] = trace_image.size
                 result = trace_prepared(
-                    image,
+                    trace_image,
                     s,
                     content_kind=analysis.content_kind.value,
                 )
@@ -149,9 +196,9 @@ def main() -> None:
                 row["svg_bytes"] = len(svg.encode("utf-8"))
                 row["wall_s"] = round(wall, 3)
                 row["warnings"] = list(result.warnings)
-                rmse = _rmse(image, svg)
+                rmse = _rmse(trace_image, svg)
                 row["rmse"] = None if rmse is None else round(rmse, 3)
-                svg_dir = OUT / tag / "svg"
+                svg_dir = args.out / tag / "svg"
                 svg_dir.mkdir(parents=True, exist_ok=True)
                 (svg_dir / f"{path.name}.svg").write_text(svg, encoding="utf-8")
                 print(
@@ -165,8 +212,8 @@ def main() -> None:
             row["traceback"] = traceback.format_exc()
             print(f"FAIL {path.name}: {exc}", flush=True)
         rows.append(row)
-        (OUT / f"{tag}.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
-    print(f"WROTE {OUT / f'{tag}.json'} ({len(rows)} rows)", flush=True)
+        (args.out / f"{tag}.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    print(f"WROTE {args.out / f'{tag}.json'} ({len(rows)} rows)", flush=True)
 
 
 if __name__ == "__main__":

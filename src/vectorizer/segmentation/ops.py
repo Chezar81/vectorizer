@@ -50,34 +50,66 @@ def flood_fill(
     new = np.asarray(new_color, dtype=np.uint8).view(np.uint32)[0]
     if packed[y, x] != old:
         return result
-    # Scanline fill: one seed per run instead of four neighbors per pixel.
+    # Scan whole runs in bounded chunks rather than visiting every pixel in Python.
     queue: deque[tuple[int, int]] = deque([(x, y)])
+    spans = pixels = 0
+    scalar = False
     while queue:
         cx, cy = queue.popleft()
         if not (0 <= cy < height and 0 <= cx < width) or packed[cy, cx] != old:
             continue
+        if scalar:
+            left = cx
+            while left > 0 and packed[cy, left - 1] == old:
+                left -= 1
+            right = left
+            span_above = span_below = False
+            while right < width and packed[cy, right] == old:
+                packed[cy, right] = new
+                if cy > 0:
+                    above = packed[cy - 1, right] == old
+                    if above and not span_above:
+                        queue.append((right, cy - 1))
+                        span_above = True
+                    elif not above:
+                        span_above = False
+                if cy + 1 < height:
+                    below = packed[cy + 1, right] == old
+                    if below and not span_below:
+                        queue.append((right, cy + 1))
+                        span_below = True
+                    elif not below:
+                        span_below = False
+                right += 1
+            continue
         left = cx
-        while left > 0 and packed[cy, left - 1] == old:
-            left -= 1
-        right = left
-        span_above = span_below = False
-        while right < width and packed[cy, right] == old:
-            packed[cy, right] = new
-            if cy > 0:
-                above = packed[cy - 1, right] == old
-                if above and not span_above:
-                    queue.append((right, cy - 1))
-                    span_above = True
-                elif not above:
-                    span_above = False
-            if cy + 1 < height:
-                below = packed[cy + 1, right] == old
-                if below and not span_below:
-                    queue.append((right, cy + 1))
-                    span_below = True
-                elif not below:
-                    span_below = False
-            right += 1
+        while left > 0:
+            start = max(0, left - 512)
+            different = np.flatnonzero(packed[cy, start:left] != old)
+            if different.size:
+                left = start + int(different[-1]) + 1
+                break
+            left = start
+        right = cx + 1
+        while right < width:
+            end = min(width, right + 512)
+            different = np.flatnonzero(packed[cy, right:end] != old)
+            if different.size:
+                right += int(different[0])
+                break
+            right = end
+        packed[cy, left:right] = new
+        for ny in (cy - 1, cy + 1):
+            if not 0 <= ny < height:
+                continue
+            matches = packed[ny, left:right] == old
+            starts = np.flatnonzero(matches & np.r_[True, ~matches[:-1]])
+            queue.extend((left + int(start), ny) for start in starts)
+        spans += 1
+        pixels += right - left
+        # NumPy setup dominates for highly fragmented regions with short runs.
+        if spans >= 64 and pixels < 16 * spans:
+            scalar = True
     result.image = Image.fromarray(arr, mode="RGBA")
     return _finalize_edit(map_, result)
 

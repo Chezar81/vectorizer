@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
+from typing import Callable
 
 import numpy as np
 
-from PySide6.QtCore import QByteArray, QEvent, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, QSize, Qt, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -97,16 +100,17 @@ from vectorizer.gui.trace_progress import TraceProgressOverlay
 from vectorizer.gui.welcome import WelcomeView
 from vectorizer.jobs.runner import TraceJobRunner
 from vectorizer.project.io import ProjectData, load_project, save_project
-from vectorizer.raster.analyzer import ContentKind, analyze_image
+from vectorizer.raster.analyzer import ContentKind, ImageAnalysis, analyze_image
 from vectorizer.raster.loader import (
     DEFAULT_MAX_PIXELS,
     LoadedImage,
     load_image,
     load_image_from_bytes,
 )
-from vectorizer.raster.palette import snap_image_to_palette, suggest_palettes
+from vectorizer.raster.palette import PaletteSuggestions, snap_image_to_palette, suggest_palettes
 from vectorizer.resources import icon_path
 from vectorizer.segmentation.build import build_segmentation
+from vectorizer.segmentation.map import SegmentationMap
 from vectorizer.svg.edit import delete_shape_at, remove_background_shapes
 from vectorizer.svg.parse import parse_svg_document
 from vectorizer.svg.recolor import recolor_document
@@ -123,6 +127,10 @@ MIN_CANVAS_WIDTH = 480
 DEFAULT_MIN_HEIGHT = 720
 _TIMING_ELAPSED_KEY = "timing/last_elapsed_seconds"
 _TIMING_MEGAPIXELS_KEY = "timing/last_megapixels"
+
+
+class _PreparationSignals(QObject):
+    finished = Signal(int, str, object, object)
 
 
 def _load_app_icon() -> QIcon:
@@ -165,7 +173,23 @@ class MainWindow(QMainWindow):
         self._persist_sidebar = False
         self._last_content_kind: str | None = None
         self._last_analysis = None
-        self._pending_seg_rebuild: object | None = None
+        self._preparation_executor = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="vectorizer-prepare"
+        )
+        self._preparation_signals = _PreparationSignals()
+        self._preparation_signals.finished.connect(self._preparation_finished)
+        self._preparation_future: Future | None = None
+        self._preparation_token = 0
+        self._preparation_cancel = Event()
+        self._preparing_image = False
+        self._closing = False
+        self._pending_project: ProjectData | None = None
+        self._analysis_cache: dict[AutomaticQuality, ImageAnalysis] = {}
+        self._palette_cache: dict[tuple[int, int, int] | None, PaletteSuggestions] = {}
+        self._preparation_quality = AutomaticQuality.BALANCED
+        self._preparation_ignore: tuple[int, int, int] | None = None
+        self._preparation_status = ""
+        self._vectorize_after_preparation = False
         self._palette_compare_pixmap: QPixmap | None = None
         self._vector_pixmap: QPixmap | None = None
 
@@ -777,6 +801,10 @@ class MainWindow(QMainWindow):
             self._apply_default_geometry()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
+        self._closing = True
+        self._preparation_token += 1
+        self._preparation_cancel.set()
+        self._preparation_executor.shutdown(wait=False, cancel_futures=True)
         if self.runner.busy:
             self.runner.cancel()
         # Do not persist window geometry — startup always uses the designed default.
@@ -834,14 +862,14 @@ class MainWindow(QMainWindow):
             return
         has_image = self._loaded is not None
         has_result = self._result is not None
-        busy = self.runner.busy
+        busy = self.runner.busy or self._preparing_image
         self.save_proj_act.setEnabled(has_image and not busy)
         self.vec_act.setEnabled(has_image and not busy)
         self.retrace_act.setEnabled(has_image and self.seg_editor.has_map() and not busy)
         self.rebuild_act.setEnabled(has_image and not busy)
         self.fit_act.setEnabled(has_image)
         self.actual_act.setEnabled(has_image)
-        self.panel.set_ready(has_image)
+        self.panel.set_ready(has_image and not busy)
         for action in (
             self.export_svg_act,
             self.export_pdf_act,
@@ -954,23 +982,8 @@ class MainWindow(QMainWindow):
         )
         self.panel.set_settings(data.settings)
         self._begin_image_loading(stage="Opening project…")
-        self._adopt_loaded(loaded)
-        if data.segmentation is not None:
-            self.seg_editor.set_map(data.segmentation)
-        if data.result_svg:
-            document = parse_svg_document(data.result_svg, backend_name="project")
-            self._apply_result(
-                TraceResult(
-                    document=document,
-                    elapsed_seconds=0.0,
-                    settings=data.settings,
-                    backend_name="project",
-                    warnings=("Restored vector from project file.",),
-                ),
-                rebuild_segmentation=False,
-            )
+        self._adopt_loaded(loaded, project=data)
         self.setWindowTitle(f"Vectorizer — {path.name}")
-        self.statusBar().showMessage(tf("Opened project {path}", path=path), 4000)
 
     def save_project_dialog(self) -> None:
         if self._loaded is None:
@@ -1033,7 +1046,6 @@ class MainWindow(QMainWindow):
         )
         self._idle_status = False
         self._status_info.setText(t(stage))
-        QApplication.processEvents()
 
     def _update_image_loading(self, stage: str, *, fraction: float | None = None) -> None:
         if self.runner.busy:
@@ -1046,75 +1058,186 @@ class MainWindow(QMainWindow):
         else:
             self._trace_overlay.set_stage(stage, fraction=fraction)
         self._status_info.setText(t(stage))
-        QApplication.processEvents()
 
     def _end_image_loading(self) -> None:
-        if self.runner.busy:
+        if self.runner.busy or self._preparing_image:
             return
         self._trace_overlay.finish()
 
-    def _adopt_loaded(self, loaded: LoadedImage) -> None:
-        # Loading chrome may already be visible from open_path / paste.
-        if not self._trace_overlay.isVisible():
-            self._begin_image_loading(stage="Preparing preview…")
+    def _new_preparation(self) -> int:
+        self._preparation_cancel.set()
+        if self._preparation_future is not None:
+            self._preparation_future.cancel()
+        self._preparation_cancel = Event()
+        self._preparation_token += 1
+        return self._preparation_token
+
+    def _submit_preparation(
+        self, token: int, phase: str, work: Callable[[], object]
+    ) -> None:
+        signals = self._preparation_signals
+        future = self._preparation_executor.submit(work)
+        self._preparation_future = future
+
+        def finished(done: Future) -> None:
+            try:
+                result = done.result()
+            except CancelledError:
+                return
+            except Exception as exc:
+                signals.finished.emit(token, phase, None, str(exc) or type(exc).__name__)
+            else:
+                signals.finished.emit(token, phase, result, None)
+
+        future.add_done_callback(finished)
+
+    def _adopt_loaded(self, loaded: LoadedImage, *, project: ProjectData | None = None) -> None:
+        if self.runner.busy or self._current_token is not None:
+            self._current_token = None
+            if self.runner.busy:
+                self.runner.cancel()
+            self._finish_job_chrome()
+        token = self._new_preparation()
+        self._preparing_image = True
+        self._pending_project = project
+        self._preparation_status = ""
+        self._vectorize_after_preparation = False
+        self.panel.setEnabled(False)
+        self.seg_editor.setEnabled(False)
+        self.seg_editor.clear_map()
+        self._clear_pointer_modes()
+        self._palette_compare_pixmap = None
+        self._vector_pixmap = None
+        if hasattr(self, "compare_palette_act"):
+            self.compare_palette_act.blockSignals(True)
+            self.compare_palette_act.setChecked(False)
+            self.compare_palette_act.blockSignals(False)
+        self.side_by_side.set_left_caption(None)
+        self.split_compare.set_left_caption(None)
+        self._loaded = loaded
+        self._last_analysis = None
+        self._last_content_kind = None
+        self._analysis_cache.clear()
+        self._palette_cache.clear()
+        self._result = None
+        self._history.clear()
+        self._retrace_from_segmentation = False
+        self._update_undo_actions()
+        self._update_file_drop_enabled()
+        self._update_image_loading("Preparing preview…", fraction=0.15)
+        pixmap = pil_to_qpixmap(loaded.image)
+        self._original_pixmap = pixmap
+        self.original_canvas.show_pixmap(pixmap)
+        self.side_by_side.left.show_pixmap(pixmap)
+        self.vector_canvas.clear_content()
+        self.side_by_side.right.clear_content()
+        self.split_compare.set_images(pixmap, None)
+        self.panel.set_palette([])
+        self.preview_tabs.setCurrentIndex(0)
+        settings = self.panel.settings()
+        if loaded.source_path and loaded.source_format != "PROJECT":
+            self.setWindowTitle(f"Vectorizer — {loaded.source_path.name}")
+        elif loaded.source_format != "PROJECT":
+            self.setWindowTitle(t("Vectorizer — clipboard"))
+        self._start_image_analysis(token, "analysis", loaded, settings)
+
+    def _start_image_analysis(
+        self, token: int, phase: str, loaded: LoadedImage, settings: TraceSettings
+    ) -> None:
+        ignore = settings.background_rgb_tuple() if settings.remove_background else None
+        quality = settings.automatic_quality
+        self._preparation_quality = quality
+        self._preparation_ignore = ignore
+        cached_suggestions = self._palette_cache.get(ignore)
+        cached_analysis = self._analysis_cache.get(quality)
+        cancelled = self._preparation_cancel
+        self._update_image_loading("Analyzing image…", fraction=0.35)
+
+        def analyze() -> object:
+            suggestions = cached_suggestions or suggest_palettes(loaded.image, ignore_rgb=ignore)
+            if cancelled.is_set():
+                return None
+            analysis = cached_analysis or analyze_image(loaded.image, quality=quality)
+            return suggestions, analysis
+
+        if cached_suggestions is not None and cached_analysis is not None:
+            self._preparation_finished(token, phase, (cached_suggestions, cached_analysis), None)
+        else:
+            self._submit_preparation(token, phase, analyze)
+
+    @Slot(int, str, object, object)
+    def _preparation_finished(
+        self, token: int, phase: str, result: object, error: object
+    ) -> None:
+        if self._closing or token != self._preparation_token or self._loaded is None:
+            return
         try:
-            self._clear_pointer_modes()
-            self._palette_compare_pixmap = None
-            self._vector_pixmap = None
-            if hasattr(self, "compare_palette_act"):
-                self.compare_palette_act.blockSignals(True)
-                self.compare_palette_act.setChecked(False)
-                self.compare_palette_act.blockSignals(False)
-            self.side_by_side.set_left_caption(None)
-            self.split_compare.set_left_caption(None)
-            self._loaded = loaded
-            self._result = None
-            self._history.clear()
-            self._retrace_from_segmentation = False
-            self._update_undo_actions()
-            self._update_file_drop_enabled()
-            self._update_image_loading("Preparing preview…", fraction=0.15)
-            pixmap = pil_to_qpixmap(loaded.image)
-            self._original_pixmap = pixmap
-            self.original_canvas.show_pixmap(pixmap)
-            self.side_by_side.left.show_pixmap(pixmap)
-            self.vector_canvas.clear_content()
-            self.side_by_side.right.clear_content()
-            self.split_compare.set_images(pixmap, None)
-            self.panel.set_palette([])
-            self.preview_tabs.setCurrentIndex(0)
-            quality = self.panel.settings().automatic_quality
-            self._refresh_palette_suggestions()
-            self._update_image_loading("Analyzing image…", fraction=0.35)
-            analysis = analyze_image(loaded.image, quality=quality)
+            self._handle_preparation_finished(token, phase, result, error)
+        except Exception as exc:
+            self._finish_image_preparation()
+            self._error(str(exc) or type(exc).__name__)
+
+    def _handle_preparation_finished(
+        self, token: int, phase: str, result: object, error: object
+    ) -> None:
+        loaded = self._loaded
+        if loaded is None:
+            return
+        if error is not None:
+            self._finish_image_preparation()
+            self._error(str(error))
+            return
+        if phase in {"analysis", "quality"}:
+            if not isinstance(result, tuple) or len(result) != 2:
+                self._finish_image_preparation()
+                self._error(t("Internal error: unexpected image analysis result."))
+                return
+            suggestions, analysis = result
+            if not isinstance(suggestions, PaletteSuggestions) or not isinstance(
+                analysis, ImageAnalysis
+            ):
+                self._finish_image_preparation()
+                self._error(t("Internal error: unexpected image analysis result."))
+                return
+            self._palette_cache[self._preparation_ignore] = suggestions
+            self._analysis_cache[self._preparation_quality] = analysis
+            mapping = dict(suggestions.palettes)
+            best = suggestions.palettes.get(suggestions.best)
+            if best:
+                mapping[-1] = best
+            self.panel.set_palette_suggestions(mapping)
             self._last_analysis = analysis
             self._last_content_kind = analysis.content_kind.value
             notes = list(loaded.notes) + list(analysis.notes)
-            if loaded.source_path and loaded.source_format != "PROJECT":
-                self.setWindowTitle(f"Vectorizer — {loaded.source_path.name}")
-            elif loaded.source_format != "PROJECT":
-                self.setWindowTitle(t("Vectorizer — clipboard"))
-            # Apply Automatic suggestions so settings are ready, but do not start
-            # tracing — the user can tweak parameters first, then press Vectorize.
             if self.panel.settings().workflow == WorkflowMode.AUTOMATIC:
                 self._apply_suggested_automatic(
-                    analysis.suggested, preserve_preprocess=False
+                    analysis.suggested, preserve_preprocess=phase == "quality"
                 )
-            self._update_image_loading("Building segmentation…", fraction=0.65)
-            try:
-                self.seg_editor.set_map(
-                    build_segmentation(loaded.image, self.panel.settings()),
-                    reset_history=True,
-                )
-            except Exception:
-                self.seg_editor.clear_map()
             self.panel.set_notes("\n".join(notes) if notes else "")
             self.panel.set_analysis_hints(
                 analysis.suggested,
                 transparency_note=analysis.transparency.note,
                 transparency_recommendation=analysis.transparency.recommendation.value,
             )
-            self._idle_status = False
+            if phase == "quality":
+                quality = self._preparation_quality
+                vectorize_after = self._vectorize_after_preparation
+                self._finish_image_preparation()
+                labels = {
+                    AutomaticQuality.FAST: t("Fast"),
+                    AutomaticQuality.BALANCED: t("Balanced"),
+                    AutomaticQuality.HIGH: t("High detail"),
+                }
+                self.statusBar().showMessage(
+                    tf(
+                        "Automatic quality set to {quality}.",
+                        quality=labels.get(quality, quality.value),
+                    ),
+                    3000,
+                )
+                if vectorize_after:
+                    self.vectorize()
+                return
             shown = f"{analysis.width}×{analysis.height}"
             if loaded.original_width and (
                 loaded.original_width != loaded.image.width
@@ -1124,16 +1247,72 @@ class MainWindow(QMainWindow):
                     f"{loaded.image.width}×{loaded.image.height} "
                     f"(from {loaded.original_width}×{loaded.original_height})"
                 )
-            self._status_info.setText(
+            self._preparation_status = (
                 f"{shown}  ·  mode {loaded.original_mode}  ·  {loaded.source_format}"
             )
-            self.statusBar().showMessage(
-                t("Image loaded. Adjust settings, then press Vectorize."),
-                5000,
+            if (
+                self._pending_project is not None
+                and self._pending_project.segmentation is not None
+            ):
+                self._preparation_finished(
+                    token, "segmentation", self._pending_project.segmentation, None
+                )
+                return
+            self._update_image_loading("Building segmentation…", fraction=0.65)
+            settings = self.panel.settings()
+            self._submit_preparation(
+                token, "segmentation", lambda: build_segmentation(loaded.image, settings)
             )
-            self._sync_document_actions()
-        finally:
-            self._end_image_loading()
+            return
+        if phase in {"segmentation", "rebuild", "manual_rebuild"}:
+            if not isinstance(result, SegmentationMap):
+                self._finish_image_preparation()
+                self._error(t("Internal error: unexpected segmentation result."))
+                return
+            self.seg_editor.set_map(result, reset_history=True)
+            project = self._pending_project
+            self._finish_image_preparation()
+            if phase == "manual_rebuild":
+                self.preview_tabs.setCurrentWidget(self.seg_editor)
+                self.statusBar().showMessage(t("Segmentation rebuilt from source."), 4000)
+                return
+            if phase == "rebuild":
+                return
+            if project is not None:
+                if project.result_svg:
+                    document = parse_svg_document(project.result_svg, backend_name="project")
+                    self._apply_result(
+                        TraceResult(
+                            document=document,
+                            elapsed_seconds=0.0,
+                            settings=project.settings,
+                            backend_name="project",
+                            warnings=("Restored vector from project file.",),
+                        ),
+                        rebuild_segmentation=False,
+                    )
+                if self._project_path is not None:
+                    self.statusBar().showMessage(
+                        tf("Opened project {path}", path=self._project_path), 4000
+                    )
+            else:
+                self.statusBar().showMessage(
+                    t("Image loaded. Adjust settings, then press Vectorize."), 5000
+                )
+
+    def _finish_image_preparation(self) -> None:
+        self._preparing_image = False
+        self._pending_project = None
+        self._preparation_future = None
+        self._vectorize_after_preparation = False
+        self.panel.setEnabled(True)
+        self.seg_editor.setEnabled(True)
+        self._end_image_loading()
+        if self._preparation_status:
+            self._status_info.setText(self._preparation_status)
+        self._preparation_status = ""
+        self._update_undo_actions()
+        self._sync_document_actions()
 
     def _apply_suggested_automatic(
         self,
@@ -1179,41 +1358,27 @@ class MainWindow(QMainWindow):
         self.panel.set_settings(merged)
 
     def _apply_automatic_quality(self) -> None:
-        if self._loaded is None:
+        if self._loaded is None or self._preparing_image or self.runner.busy:
             return
-        if self.panel.settings().workflow != WorkflowMode.AUTOMATIC:
+        settings = self.panel.settings()
+        if settings.workflow != WorkflowMode.AUTOMATIC:
             return
-        quality = self.panel.settings().automatic_quality
-        self._refresh_palette_suggestions()
-        analysis = analyze_image(self._loaded.image, quality=quality)
-        self._last_analysis = analysis
-        self._last_content_kind = analysis.content_kind.value
-        notes = list(self._loaded.notes) + list(analysis.notes)
-        self.panel.set_notes("\n".join(notes) if notes else "")
-        self.panel.set_analysis_hints(
-            analysis.suggested,
-            transparency_note=analysis.transparency.note,
-            transparency_recommendation=analysis.transparency.recommendation.value,
-        )
-        self._apply_suggested_automatic(analysis.suggested, preserve_preprocess=True)
-        labels = {
-            AutomaticQuality.FAST: t("Fast"),
-            AutomaticQuality.BALANCED: t("Balanced"),
-            AutomaticQuality.HIGH: t("High detail"),
-        }
-        self.statusBar().showMessage(
-            tf(
-                "Automatic quality set to {quality}.",
-                quality=labels.get(quality, quality.value),
-            ),
-            3000,
-        )
+        token = self._new_preparation()
+        self._preparing_image = True
+        self._pending_project = None
+        self._preparation_status = self._status_info.text()
+        self.panel.setEnabled(False)
+        self.seg_editor.setEnabled(False)
+        self._update_undo_actions()
+        self._sync_document_actions()
+        self._begin_image_loading(stage="Analyzing image…")
+        self._start_image_analysis(token, "quality", self._loaded, settings)
 
     def vectorize(self) -> None:
         if self._loaded is None:
             self._error(t("Open an image before vectorizing."))
             return
-        if self.runner.busy:
+        if self.runner.busy or self._preparing_image:
             return
         try:
             settings = replace(self.panel.settings(), apply_preprocess=True)
@@ -1236,6 +1401,8 @@ class MainWindow(QMainWindow):
         self._current_token = handle.token
 
     def rebuild_segmentation(self) -> None:
+        if self._preparing_image or self.runner.busy:
+            return
         if self._loaded is None:
             self._error(t("Open an image first."))
             return
@@ -1251,15 +1418,29 @@ class MainWindow(QMainWindow):
             return
         try:
             settings = self.panel.settings()
-            seg = build_segmentation(self._loaded.image, settings)
-        except Exception as exc:
+        except ValueError as exc:
             self._error(str(exc))
             return
-        self.seg_editor.set_map(seg, reset_history=True)
-        self.preview_tabs.setCurrentWidget(self.seg_editor)
-        self.statusBar().showMessage(t("Segmentation rebuilt from source."), 4000)
+        image = self._loaded.image
+        token = self._new_preparation()
+        self._preparing_image = True
+        self._pending_project = None
+        self._preparation_status = ""
+        self._preparation_status = self._status_info.text()
+        self.panel.setEnabled(False)
+        self.seg_editor.setEnabled(False)
+        self._update_undo_actions()
+        self._sync_document_actions()
+        self._begin_image_loading(stage="Building segmentation…")
+        self._submit_preparation(
+            token,
+            "manual_rebuild",
+            lambda: build_segmentation(image, settings),
+        )
 
     def retrace_segmentation(self) -> None:
+        if self._preparing_image:
+            return
         if self._loaded is None:
             self._error(t("Open an image first."))
             return
@@ -1612,20 +1793,6 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(t("Background-colored shapes removed."), 3000)
 
-    def _refresh_palette_suggestions(self) -> None:
-        if self._loaded is None:
-            return
-        settings = self.panel.settings()
-        ignore = None
-        if settings.remove_background:
-            ignore = (settings.background_r, settings.background_g, settings.background_b)
-        suggestions = suggest_palettes(self._loaded.image, ignore_rgb=ignore)
-        mapping = dict(suggestions.palettes)
-        best = suggestions.palettes.get(suggestions.best)
-        if best:
-            mapping[-1] = best
-        self.panel.set_palette_suggestions(mapping)
-
     def _ask_export_path(
         self,
         title: str,
@@ -1790,27 +1957,17 @@ class MainWindow(QMainWindow):
             if group.palette_key and group.palette_key.startswith("#")
         ]
         self.panel.set_palette(palette)
-        # Show the SVG immediately; rebuild segmentation on the next event-loop
-        # tick so large label/quantize passes do not delay the result view.
         if rebuild_segmentation and self._loaded is not None:
             image = self._loaded.image
             settings = result.settings
-            token = self._current_token
-            self._pending_seg_rebuild = token
-
-            def _rebuild() -> None:
-                if self._pending_seg_rebuild != token or self._loaded is None:
-                    return
-                try:
-                    seg = build_segmentation(image, settings)
-                    self.seg_editor.set_map(seg, reset_history=True)
-                except Exception:
-                    pass
-                finally:
-                    if self._pending_seg_rebuild == token:
-                        self._pending_seg_rebuild = None
-
-            QTimer.singleShot(0, _rebuild)
+            token = self._new_preparation()
+            self._preparing_image = True
+            self._pending_project = None
+            self.panel.setEnabled(False)
+            self.seg_editor.setEnabled(False)
+            self._submit_preparation(
+                token, "rebuild", lambda: build_segmentation(image, settings)
+            )
         seconds = result.elapsed_seconds
         paths = result.document.path_count
         size = result.document.byte_size
@@ -1853,6 +2010,8 @@ class MainWindow(QMainWindow):
         return self.preview_tabs.currentWidget() is self.seg_editor
 
     def undo(self) -> None:
+        if self._preparing_image:
+            return
         if self._prefer_segmentation_history() and self.seg_editor.can_undo:
             self.seg_editor.undo()
             self._update_undo_actions()
@@ -1871,6 +2030,8 @@ class MainWindow(QMainWindow):
             self._update_undo_actions()
 
     def redo(self) -> None:
+        if self._preparing_image:
+            return
         if self._prefer_segmentation_history() and self.seg_editor.can_redo:
             self.seg_editor.redo()
             self._update_undo_actions()
@@ -1937,8 +2098,8 @@ class MainWindow(QMainWindow):
             else:
                 self.redo_act.setText(t("&Redo"))
                 self.redo_act.setToolTip(t("Nothing to redo"))
-        self.undo_act.setEnabled(can_undo)
-        self.redo_act.setEnabled(can_redo)
+        self.undo_act.setEnabled(can_undo and not self._preparing_image)
+        self.redo_act.setEnabled(can_redo and not self._preparing_image)
 
     def _on_seg_changed(self) -> None:
         seg = self.seg_editor.current_map()
@@ -2170,7 +2331,10 @@ class MainWindow(QMainWindow):
         ignore = None
         if settings.remove_background:
             ignore = (settings.background_r, settings.background_g, settings.background_b)
-        suggestions = suggest_palettes(self._loaded.image, ignore_rgb=ignore)
+        suggestions = self._palette_cache.get(ignore)
+        if suggestions is None:
+            suggestions = suggest_palettes(self._loaded.image, ignore_rgb=ignore)
+            self._palette_cache[ignore] = suggestions
         best = suggestions.palettes.get(suggestions.best) or ()
         return tuple(best)
 
@@ -2180,7 +2344,12 @@ class MainWindow(QMainWindow):
         artwork = False
         cycle = False
         background = False
-        if self._result is not None and self._loaded is not None and not self.runner.busy:
+        if (
+            self._result is not None
+            and self._loaded is not None
+            and not self.runner.busy
+            and not self._preparing_image
+        ):
             try:
                 panel = self.panel.settings()
             except ValueError:
@@ -2226,7 +2395,7 @@ class MainWindow(QMainWindow):
         self._trouble_strip.setVisible(artwork or cycle or background)
 
     def _trace_as_artwork(self) -> None:
-        if self._loaded is None or self.runner.busy:
+        if self._loaded is None or self.runner.busy or self._preparing_image:
             return
         kind = None
         if self._last_content_kind:
@@ -2246,7 +2415,7 @@ class MainWindow(QMainWindow):
         self.vectorize()
 
     def _cycle_detail(self) -> None:
-        if self._loaded is None or self.runner.busy:
+        if self._loaded is None or self.runner.busy or self._preparing_image:
             return
         try:
             current = self.panel.settings()
@@ -2267,7 +2436,10 @@ class MainWindow(QMainWindow):
             replace(current, workflow=WorkflowMode.AUTOMATIC, automatic_quality=nxt)
         )
         self._apply_automatic_quality()
-        self.vectorize()
+        if self._preparing_image:
+            self._vectorize_after_preparation = True
+        else:
+            self.vectorize()
 
 
 def _average_rgb(image, x0: int, y0: int, x1: int, y1: int) -> tuple[QColor, int] | None:

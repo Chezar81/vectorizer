@@ -4,7 +4,13 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from vectorizer.domain.settings import AutomaticQuality, ColorMode, HierarchyMode, PathFitMode
+from vectorizer.domain.settings import (
+    AutomaticQuality,
+    ColorMode,
+    HierarchyMode,
+    PathFitMode,
+    TraceSettings,
+)
 from vectorizer.raster.analyzer import ContentKind, analyze_image
 from vectorizer.raster.loader import load_image
 from vectorizer.raster.preprocess import preprocess_image
@@ -16,6 +22,32 @@ def test_mono_suggests_binary(fixtures: dict[str, Path]) -> None:
     assert analysis.suggested.colormode == ColorMode.BINARY
     assert analysis.photo_like is False
     assert analysis.content_kind == ContentKind.BINARY_MARK
+
+
+def test_antialiased_monochrome_art_stays_binary() -> None:
+    path = (
+        Path(__file__).parents[1]
+        / "algorithm_improvement_pics"
+        / "Perplexity"
+        / "generated-image (4).png"
+    )
+    analysis = analyze_image(load_image(path).image)
+
+    assert analysis.metrics.binary_tone_fraction >= 0.70
+    assert analysis.content_kind == ContentKind.BINARY_MARK
+    assert analysis.suggested.colormode == ColorMode.BINARY
+
+
+def test_transparent_monochrome_icon_is_not_forced_to_binary() -> None:
+    path = (
+        Path(__file__).parents[1]
+        / "test_pictures"
+        / "1681039084chatgpt-icon.webp"
+    )
+    analysis = analyze_image(load_image(path).image)
+
+    assert analysis.metrics.has_alpha
+    assert analysis.content_kind != ContentKind.BINARY_MARK
 
 
 def test_photo_warning(fixtures: dict[str, Path]) -> None:
@@ -367,6 +399,21 @@ def test_solidify_black_matte_keeps_dark_badge_silhouette() -> None:
     assert solidified.getpixel((0, 0))[3] == 0
     assert solidified.getpixel((32, 32))[:3] == (245, 245, 245)
     assert solidified.getpixel((32, 8))[:3] == (12, 12, 12)
+
+
+def test_solidify_black_matte_preserves_dark_blue_cutout() -> None:
+    from vectorizer.raster.preprocess import solidify_black_matte
+
+    image = load_image(Path(__file__).parents[1] / "test_pictures" / "Gockl.png").image
+    solidified = solidify_black_matte(image)
+    processed = preprocess_image(image, TraceSettings())
+
+    assert image.getpixel((0, 0))[3] == 0
+    assert solidified.getpixel((0, 0))[3] == 0
+    assert processed.getpixel((0, 0))[3] == 0
+    analysis = analyze_image(image)
+    assert analysis.metrics.opaque_ratio < 0.30
+    assert "#000000" not in analysis.suggested.palette
 
 
 def test_alpha_cutout_soft_ramp_is_not_gradient() -> None:

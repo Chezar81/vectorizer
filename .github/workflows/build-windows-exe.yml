@@ -6,6 +6,8 @@ on:
     branches:
       - packaging/macos-dmg
       - packaging/windows-exe
+    tags:
+      - "v*"
     paths:
       - "packaging/windows/**"
       - "scripts/build-windows-exe.ps1"
@@ -37,8 +39,7 @@ jobs:
           Set-StrictMode -Version Latest
           $ErrorActionPreference = "Stop"
           python -m venv .venv
-          .\.venv\Scripts\python.exe -m pip install --upgrade pip
-          .\.venv\Scripts\python.exe -m pip install -e ".[dev,packaging]"
+          .\scripts\ensure-packaging-deps.ps1 -Python .\.venv\Scripts\python.exe
           .\.venv\Scripts\python.exe scripts\make-ico.py
           $version = (Select-String -Path src\vectorizer\__init__.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
           .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --distpath dist --workpath build packaging\windows\vectorizer.spec

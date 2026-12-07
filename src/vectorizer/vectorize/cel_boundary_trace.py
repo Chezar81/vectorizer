@@ -185,14 +185,17 @@ class CelBoundaryTracer:
                 labels = _mode_filter_labels(labels, radius=radius, passes=_FILL_MODE_PASSES)
             if _SLIVER_MERGE:
                 labels = _merge_slivers(labels, pal_rgb, ink_index, max_dist=_SLIVER_MAX_DIST)
+        report(STAGE_COLORS, 0.10)
         if _SHADE_BANDS and soft_rgb is not None and ink_field is not None:
             labels, colors = _split_shade_bands(
                 labels, soft_rgb, colors, ink_index=ink_index, under_ink=ink_field >= _INK_UNDER
             )
+        report(STAGE_COLORS, 0.12)
         if _OUTLIER_RECOLOR and soft_rgb is not None and ink_field is not None:
             labels, colors = _recolor_outliers(
                 labels, soft_rgb, colors, ink_index=ink_index, sample=ink_field < _INK_UNDER
             )
+            report(STAGE_COLORS, 0.14)
             labels = _recolor_flecks(
                 labels,
                 soft_rgb,
@@ -201,6 +204,7 @@ class CelBoundaryTracer:
                 ink_field=ink_field,
                 ink_rgb=hex_to_rgb(colors[ink_index]) if ink_index is not None else None,
             )
+        report(STAGE_COLORS, 0.16)
         fill_colors = colors
         if _REFINE_FILL_COLORS and soft_rgb is not None and ink_field is not None:
             height, width = labels.shape
@@ -292,8 +296,6 @@ def _svg_from_components(
     stroke_rgb: np.ndarray | None = None,
     on_progress: ProgressCallback,
 ) -> str:
-    from vectorizer.raster.preprocess import _label_regions
-
     height, width = labels.shape
     decimals = max(1, min(4, int(settings.path_precision)))
     # Absorb freckles into neighbours, then drop anything still below that
@@ -305,18 +307,14 @@ def _svg_from_components(
 
     cleaned = _absorb_small_components(labels, absorb)
 
-    # Keep root maps per colour so we do not materialise a bool mask per island
-    # until we actually trace it.
+    # One shared root map preserves the original pixel-index roots for all inks.
+    roots, by_label = _components_by_label(cleaned)
     components: list[tuple[int, int, int, np.ndarray, int, tuple[int, int, int, int]]] = []
     for label, color in enumerate(palette):
-        mask = cleaned == label
-        if not np.any(mask):
-            continue
-        roots = _label_regions(mask)
         rgb = hex_to_rgb(color)
         luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
         dark = 1 if luma <= _DARK_LUMA else 0
-        for root, count, bbox in _component_bboxes(roots):
+        for root, count, bbox in by_label.get(label, ()):
             if count < speckle:
                 continue
             components.append((count, dark, label, roots, root, bbox))
@@ -529,22 +527,20 @@ def _split_shade_bands(
     ≤3 levels per component, majority-cleaned, and each extra level becomes a
     new label so it traces as its own fill under the ink.
     """
-    from vectorizer.raster.preprocess import _label_regions
-
     height, width = labels.shape
     luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
     valid = (labels >= 0) & ~under_ink
     smooth = _box_mean(luma, valid, _BAND_SMOOTH_RADIUS)
     out = labels.copy()
     colors = list(palette)
+    roots, by_label = _components_by_label(labels)
     for label in np.unique(labels[labels >= 0]).tolist():
         if ink_index is not None and label == ink_index:
             continue
         mask = labels == label
         if int(mask.sum()) < _BAND_MIN_AREA:
             continue
-        roots = _label_regions(mask)
-        for root, count, (y0, x0, y1, x1) in _component_bboxes(roots):
+        for root, count, (y0, x0, y1, x1) in by_label.get(label, ()):
             if count < _BAND_MIN_AREA:
                 continue
             local = roots[y0:y1, x0:x1] == root
@@ -599,8 +595,6 @@ def _recolor_outliers(
     source colour sits ≥ `_OUTLIER_DIST` (OKLab) from the label's median move
     to a new label; outliers within half that distance of each other pool.
     """
-    from vectorizer.raster.preprocess import _label_regions
-
     def oklab(c: np.ndarray) -> np.ndarray:
         return srgb_u8_to_oklab(
             np.clip(np.round(c), 0, 255).astype(np.uint8).reshape(-1, 1, 3)
@@ -609,6 +603,7 @@ def _recolor_outliers(
     out = labels.copy()
     colors = list(palette)
     pooled: list[tuple[np.ndarray, int]] = []
+    roots, by_label = _components_by_label(labels)
     for label in np.unique(labels[labels >= 0]).tolist():
         if ink_index is not None and label == ink_index:
             continue
@@ -617,8 +612,7 @@ def _recolor_outliers(
         if pix.shape[0] < 32:
             continue
         base = oklab(np.median(pix[:: max(1, pix.shape[0] // 20000)], axis=0))[0]
-        roots = _label_regions(mask)
-        comps = _component_bboxes(roots)
+        comps = by_label.get(label, ())
         if len(comps) < 2:
             continue
         for root, count, (y0, x0, y1, x1) in comps:
@@ -668,8 +662,6 @@ def _recolor_flecks(
     A fleck with no such match that touches a stroke and reads as ink mixed
     onto its main neighbour joins that neighbour (the ink layer covers it).
     """
-    from vectorizer.raster.preprocess import _label_regions
-
     if _FLECK_MIN_AREA <= 0:
         return labels
     height, width = labels.shape
@@ -686,11 +678,11 @@ def _recolor_flecks(
     ink = np.asarray(ink_rgb, dtype=np.float32) if ink_rgb is not None else None
     out = labels.copy()
     reach = max(1, int(_FLECK_REACH))
+    roots, by_label = _components_by_label(labels)
     for label in list(base):
         if ink_index is not None and label == ink_index:
             continue
-        roots = _label_regions(labels == label)
-        for root, count, (y0, x0, y1, x1) in _component_bboxes(roots):
+        for root, count, (y0, x0, y1, x1) in by_label.get(label, ()):
             if count < _FLECK_MIN_AREA or count >= _OUTLIER_MIN_AREA:
                 continue
             local = roots[y0:y1, x0:x1] == root
@@ -808,6 +800,19 @@ def _component_bboxes(
             uniq.tolist(), counts.tolist(), y0.tolist(), x0.tolist(), y1.tolist(), x1.tolist()
         )
     ]
+
+
+def _components_by_label(
+    labels: np.ndarray,
+) -> tuple[np.ndarray, dict[int, list[tuple[int, int, tuple[int, int, int, int]]]]]:
+    from vectorizer.raster.preprocess import _label_regions
+
+    roots = np.asarray(_label_regions(labels >= 0, labels))
+    grouped: dict[int, list[tuple[int, int, tuple[int, int, int, int]]]] = {}
+    flat = labels.ravel()
+    for component in _component_bboxes(roots):
+        grouped.setdefault(int(flat[component[0]]), []).append(component)
+    return roots, grouped
 
 
 def _trace_component(

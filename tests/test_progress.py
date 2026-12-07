@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from PIL import Image
 
 from vectorizer.domain.settings import ColorMode, EdgeTreatment, TraceSettings
@@ -25,6 +27,37 @@ def test_parse_progress_line_rejects_noise() -> None:
     assert parse_progress_line("{not-json") is None
 
 
+def test_overlay_does_not_invent_progress_from_previous_duration() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from vectorizer.gui.trace_progress import TraceProgressOverlay
+
+    app = QApplication.instance() or QApplication(["vectorizer-progress"])
+    overlay = TraceProgressOverlay()
+    try:
+        with patch("vectorizer.gui.trace_progress.time.perf_counter", return_value=100.0):
+            overlay.begin(seed_seconds=10.0)
+        with patch("vectorizer.gui.trace_progress.time.perf_counter", return_value=200.0):
+            from vectorizer.gui.i18n import t
+
+            assert overlay._eta_text() == t("Estimating time…")
+        with patch("vectorizer.gui.trace_progress.time.perf_counter", return_value=100.0):
+            overlay.update_progress(0.33, "Preparing colors…")
+        with patch("vectorizer.gui.trace_progress.time.perf_counter", return_value=200.0):
+            for _ in range(50):
+                overlay._refresh_eta()
+            assert overlay._bar.value() == 330
+            overlay.update_progress(0.40, "Tracing contours…")
+            assert overlay._bar.value() == 400
+        app.processEvents()
+    finally:
+        overlay.finish()
+        overlay.close()
+
+
 def test_worker_argv_includes_meta() -> None:
     args = worker_process_arguments(
         input_path=Path("in.png"),
@@ -37,7 +70,13 @@ def test_worker_argv_includes_meta() -> None:
     assert "meta.json" in args
 
 
-def test_content_kind_hint_skips_gradient_reanalysis() -> None:
+@pytest.mark.parametrize(
+    ("flat_mass", "corner_sharpness", "expected_backend"),
+    [(0.2, 0.3, "gradient"), (0.5, 0.3, "vtracer"), (0.2, 0.6, "vtracer")],
+)
+def test_gradient_hint_still_checks_metrics(
+    flat_mass: float, corner_sharpness: float, expected_backend: str
+) -> None:
     image = Image.new("RGBA", (8, 8), (120, 140, 200, 255))
     settings = TraceSettings(
         edge_treatment=EdgeTreatment.PHOTO,
@@ -45,8 +84,11 @@ def test_content_kind_hint_skips_gradient_reanalysis() -> None:
     ).validated()
     with patch(
         "vectorizer.raster.analyzer.analyze_image",
-        side_effect=AssertionError("analyze_image should not run"),
-    ):
+        return_value=SimpleNamespace(
+            content_kind=ContentKind.GRADIENT,
+            metrics=SimpleNamespace(flat_mass=flat_mass, corner_sharpness=corner_sharpness)
+        ),
+    ) as analyze:
         with patch(
             "vectorizer.vectorize.dispatch.GradientTracer.trace",
             return_value=_dummy_result(settings, "gradient"),
@@ -58,8 +100,50 @@ def test_content_kind_hint_skips_gradient_reanalysis() -> None:
                 result = trace_prepared(
                     image, settings, content_kind=ContentKind.GRADIENT.value
                 )
-    assert result.backend_name == "gradient"
-    gradient_trace.assert_called_once()
+    assert result.backend_name == expected_backend
+    assert gradient_trace.call_count == (expected_backend == "gradient")
+    analyze.assert_called_once()
+
+
+def test_gradient_hint_is_replaced_when_reanalysis_changes_kind() -> None:
+    image = Image.new("RGBA", (8, 8), (120, 140, 200, 255))
+    settings = TraceSettings(edge_treatment=EdgeTreatment.PHOTO, target_colors=6).validated()
+    with patch(
+        "vectorizer.raster.analyzer.analyze_image",
+        return_value=SimpleNamespace(
+            content_kind=ContentKind.ILLUSTRATION,
+            metrics=SimpleNamespace(flat_mass=0.2, corner_sharpness=0.3),
+        ),
+    ) as analyze:
+        with patch(
+            "vectorizer.vectorize.dispatch.GradientTracer.trace",
+            return_value=_dummy_result(settings, "gradient"),
+        ) as gradient_trace:
+            with patch(
+                "vectorizer.vectorize.dispatch.VTracerBackend.trace",
+                return_value=_dummy_result(settings, "vtracer"),
+            ):
+                result = trace_prepared(
+                    image, settings, content_kind=ContentKind.GRADIENT.value
+                )
+    assert result.backend_name == "vtracer"
+    gradient_trace.assert_not_called()
+    analyze.assert_called_once()
+
+
+def test_non_gradient_hint_skips_reanalysis() -> None:
+    image = Image.new("RGBA", (8, 8), (120, 140, 200, 255))
+    settings = TraceSettings(edge_treatment=EdgeTreatment.PHOTO, target_colors=6).validated()
+    with patch(
+        "vectorizer.raster.analyzer.analyze_image",
+        side_effect=AssertionError("analyze_image should not run"),
+    ):
+        with patch(
+            "vectorizer.vectorize.dispatch.VTracerBackend.trace",
+            return_value=_dummy_result(settings, "vtracer"),
+        ):
+            result = trace_prepared(image, settings, content_kind=ContentKind.PHOTO.value)
+    assert result.backend_name == "vtracer"
 
 
 def test_started_signal_is_deferred_until_after_start_returns() -> None:

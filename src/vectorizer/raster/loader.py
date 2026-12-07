@@ -246,10 +246,12 @@ def _open_pil(source: Path | io.BytesIO, notes: list[str]) -> tuple[Image.Image,
             notes.append("GIF loaded using the first frame only.")
         frame_index = 0
 
-    original_mode = image.mode
     try:
-        oriented = ImageOps.exif_transpose(image)
-        if oriented is not None and oriented is not image:
+        orientation = image.getexif().get(274, 1)
+        if orientation in range(2, 9):
+            oriented = ImageOps.exif_transpose(image)
+            assert oriented is not None
+            oriented.format = image.format
             notes.append("Applied EXIF orientation.")
             image = oriented
     except Exception:

@@ -13,6 +13,27 @@ python scripts/benchmark.py
 The script traces the synthetic fixtures with documented settings and writes
 `benchmark_results/latest.json` plus a markdown table.
 
+Compare Automatic mode against both image corpora with:
+
+```bash
+python scripts/quality_tune_bench.py \
+  --src algorithm_improvement_pics/Cursor \
+  --out benchmark_results/quality_tune/cursor
+python scripts/quality_tune_bench.py \
+  --src algorithm_improvement_pics/Perplexity \
+  --out benchmark_results/quality_tune/perplexity
+python scripts/quality_tune_bench.py \
+  --src test_pictures \
+  --out benchmark_results/quality_tune/test_pictures
+```
+
+After an algorithm change, rerun with `--after` and the same output directory.
+The benchmark stores the traced SVGs and compares rasterized SVG output with
+the original images using RMSE, path count, SVG size, and elapsed time.
+By default, tracing is capped at 800 px on the longest side for a practical
+full-corpus run; `--max-side 0` traces at native resolution. Image analysis
+still uses the original input, and reports include both source and trace sizes.
+
 ## Recorded fields
 
 - input name and settings

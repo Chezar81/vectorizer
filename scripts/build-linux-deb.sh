@@ -43,11 +43,10 @@ STAGE="${DIST}/deb-stage"
 OPT_DIR="${STAGE}/opt/${PKG_NAME}"
 APP_DIR="${DIST}/${PKG_NAME}"
 
-echo "==> Preparing venv"
+echo "==> Preparing venv (Essentials-only PySide6)"
 # shellcheck disable=SC1091
 source "${ROOT}/.venv/bin/activate"
-python -m pip install --upgrade pip
-python -m pip install -e ".[dev,packaging]"
+bash "${ROOT}/scripts/ensure-packaging-deps.sh"
 
 echo "==> Cleaning previous build"
 rm -rf "${BUILD}/vectorizer" "${APP_DIR}" "${STAGE}" "${DIST}/${DEB_NAME}"
@@ -113,7 +112,7 @@ Homepage: https://github.com/Chezar81/vectorizer
 Depends: libc6, libxcb-cursor0 | libxcb-cursor0t64
 Description: Offline raster-to-vector conversion
  Vectorizer turns bitmap images into editable SVG paths with a Qt desktop UI.
- Bundles Python, PySide6, Pillow, and VTracer under /opt/vectorizer.
+ Bundles Python, PySide6-Essentials, Pillow, and VTracer under /opt/vectorizer.
 EOF
 
 cat > "${STAGE}/DEBIAN/postinst" <<'EOF'
