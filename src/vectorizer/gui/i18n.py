@@ -820,6 +820,12 @@ _DE: dict[str, str] = {
     "Internal error: unexpected trace result.": (
         "Interner Fehler: unerwartetes Nachzeichnungsergebnis."
     ),
+    "Internal error: unexpected image analysis result.": (
+        "Interner Fehler: unerwartetes Bildanalyseergebnis."
+    ),
+    "Internal error: unexpected segmentation result.": (
+        "Interner Fehler: unerwartetes Segmentierungsergebnis."
+    ),
     "Retrace from segmentation complete.": "Nachzeichnen aus Segmentierung abgeschlossen.",
     "The SVG was generated but Qt could not render it.": (
         "Das SVG wurde erzeugt, aber Qt konnte es nicht darstellen."

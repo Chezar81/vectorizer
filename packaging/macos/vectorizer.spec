@@ -3,13 +3,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 from pathlib import Path
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.osx import BUNDLE
 from PyInstaller.building.build_main import Analysis
-from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 if sys.platform != "darwin":
     raise SystemExit("packaging/macos/vectorizer.spec must be built on macOS.")
@@ -19,39 +19,33 @@ SRC = ROOT / "src"
 ICON = Path(SPECPATH) / "Vectorizer.icns"
 ENTRY = Path(SPECPATH) / "entry.py"
 
-pyside_datas, pyside_binaries, pyside_hidden = collect_all("PySide6")
-vtracer_datas, vtracer_binaries, vtracer_hidden = collect_all("vtracer")
-package_datas = collect_data_files("vectorizer", includes=["py.typed", "resources/icons/*"])
+_helpers_path = ROOT / "packaging" / "pyi_helpers.py"
+_spec = importlib.util.spec_from_file_location("vectorizer_pyi_helpers", _helpers_path)
+_helpers = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(_helpers)
 
-datas = [
-    *pyside_datas,
-    *vtracer_datas,
-    *package_datas,
-]
-binaries = [
-    *pyside_binaries,
-    *vtracer_binaries,
-]
-hiddenimports = [
-    *pyside_hidden,
-    *vtracer_hidden,
-    "vectorizer",
-    "vectorizer.cli",
-    "vectorizer.jobs.trace_worker",
-    "vectorizer.gui.app",
-    "PIL._tkinter_finder",
-]
+pyside_datas, pyside_binaries, pyside_hidden = _helpers.collect_pyside6_trimmed()
+vtracer_datas, vtracer_binaries, vtracer_hidden = _helpers.collect_vtracer_all()
 
 a = Analysis(
     [str(ENTRY)],
     pathex=[str(SRC)],
-    binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports,
+    binaries=[*pyside_binaries, *vtracer_binaries],
+    datas=[*pyside_datas, *vtracer_datas, *_helpers.package_datas()],
+    hiddenimports=[
+        *pyside_hidden,
+        *vtracer_hidden,
+        "vectorizer",
+        "vectorizer.cli",
+        "vectorizer.jobs.trace_worker",
+        "vectorizer.gui.app",
+        "PIL._tkinter_finder",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "PySide6.Qt3DCore", "PySide6.Qt3DRender"],
+    excludes=list(_helpers.EXCLUDED_MODULES),
     noarchive=False,
 )
 pyz = PYZ(a.pure)

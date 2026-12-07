@@ -15,7 +15,7 @@ Current milestone: **4** — batch processing, optional EPS, native DXF, user pa
 
 Pre-built installers are on the
 [**GitHub Releases**](https://github.com/Chezar81/vectorizer/releases/latest)
-page (currently [v0.6.1](https://github.com/Chezar81/vectorizer/releases/tag/v0.6.1)):
+page (currently [v0.6.2](https://github.com/Chezar81/vectorizer/releases/tag/v0.6.2)):
 
 | Platform | File | How to install |
 | --- | --- | --- |

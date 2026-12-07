@@ -13,8 +13,8 @@ if (-not (Test-Path $Python)) {
     $Python = Join-Path $Root ".venv\Scripts\python.exe"
 }
 
-& $Python -m pip install --upgrade pip
-& $Python -m pip install -e ".[dev,packaging]"
+# Essentials-only PySide6 (drops WebEngine/Addons/Pdf from the bundle).
+& (Join-Path $Root "scripts\ensure-packaging-deps.ps1") -Python $Python
 & $Python (Join-Path $Root "scripts\make-ico.py")
 
 $Version = & $Python -c "import pathlib,re; t=pathlib.Path('src/vectorizer/__init__.py').read_text(encoding='utf-8'); print(re.search(r'__version__\s*=\s*[\"']([^\"']+)', t).group(1))"

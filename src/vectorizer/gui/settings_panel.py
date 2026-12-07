@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -21,6 +21,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QStyle,
+    QStyledItemDelegate,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -104,6 +106,24 @@ def _guide_value_row(control: QWidget, badge: QLabel) -> QWidget:
     layout.addWidget(control, 1)
     layout.addWidget(badge)
     return row
+
+
+class _PaletteDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index) -> None:
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect.adjusted(3, 2, -3, -2)
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.setPen(QPen(option.palette.highlight().color(), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(option.rect.adjusted(1, 0, -1, -1), 8, 8)
+        painter.setPen(QPen(QColor("#c8c8ce"), 1))
+        painter.setBrush(index.data(Qt.ItemDataRole.BackgroundRole))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QPen(index.data(Qt.ItemDataRole.ForegroundRole), 1))
+        painter.setFont(index.data(Qt.ItemDataRole.FontRole))
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignCenter), index.data())
+        painter.restore()
 
 
 class SettingsPanel(QWidget):
@@ -190,6 +210,7 @@ class SettingsPanel(QWidget):
         self.palette_list.setMaximumHeight(160)
         self.palette_list.setSpacing(4)
         self.palette_list.setUniformItemSizes(True)
+        self.palette_list.setItemDelegate(_PaletteDelegate(self.palette_list))
         self.recolor_btn = QPushButton()
 
         self.preset_combo = QComboBox()
@@ -1094,30 +1115,27 @@ class SettingsPanel(QWidget):
 
     def set_palette(self, colors: list[str]) -> None:
         self._palette_colors = list(colors)
-        self.palette_list.clear()
-        for color in colors:
-            qcolor = QColor(color)
-            if not qcolor.isValid():
-                continue
-            item = QListWidgetItem()
-            item.setData(Qt.ItemDataRole.UserRole, color)
-            item.setToolTip(color)
-            item.setSizeHint(QSize(0, 30))
-            self.palette_list.addItem(item)
-            swatch = QLabel(color)
-            swatch.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            fg = "#000000" if qcolor.lightness() > 140 else "#ffffff"
-            swatch.setStyleSheet(
-                "QLabel {"
-                f" background-color: {qcolor.name()};"
-                f" color: {fg};"
-                " border: 1px solid #c8c8ce;"
-                " border-radius: 6px;"
-                " padding: 4px 8px;"
-                " font-weight: 600;"
-                "}"
-            )
-            self.palette_list.setItemWidget(item, swatch)
+        self.palette_list.setUpdatesEnabled(False)
+        try:
+            self.palette_list.clear()
+            font = QFont(self.palette_list.font())
+            font.setWeight(QFont.Weight.DemiBold)
+            for color in colors:
+                qcolor = QColor(color)
+                if not qcolor.isValid():
+                    continue
+                item = QListWidgetItem(color)
+                item.setData(Qt.ItemDataRole.UserRole, color)
+                item.setToolTip(color)
+                item.setSizeHint(QSize(0, 30))
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setFont(font)
+                item.setBackground(QBrush(qcolor))
+                fg = "#000000" if qcolor.lightness() > 140 else "#ffffff"
+                item.setForeground(QBrush(QColor(fg)))
+                self.palette_list.addItem(item)
+        finally:
+            self.palette_list.setUpdatesEnabled(True)
         self._sync_optional_color_rows()
 
     def set_background_color(self, color: QColor, *, enable_removal: bool = True) -> None:

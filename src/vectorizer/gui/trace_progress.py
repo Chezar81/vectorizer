@@ -229,14 +229,6 @@ class TraceProgressOverlay(QWidget):
     def _refresh_eta(self) -> None:
         if not self.isVisible() or not self._show_eta:
             return
-        # Soft advance while opaque backends sit still, so the bar never looks stuck.
-        if self._fraction > 0.05 and self._fraction < 0.92:
-            elapsed = max(0.001, time.perf_counter() - self._started_at)
-            if self._seed_seconds and self._seed_seconds > 0.4:
-                soft = min(0.90, elapsed / self._seed_seconds)
-                if soft > self._fraction:
-                    self._fraction = (self._fraction * 0.85) + (soft * 0.15)
-                    self._bar.setValue(int(round(self._fraction * 1000)))
         self._eta.setText(self._eta_text())
 
     def _eta_text(self) -> str:
@@ -246,7 +238,8 @@ class TraceProgressOverlay(QWidget):
             total = elapsed / max(self._fraction, 0.04)
             remaining = max(0.0, total - elapsed)
         elif self._seed_seconds is not None:
-            remaining = max(0.0, self._seed_seconds - elapsed)
+            if elapsed < self._seed_seconds:
+                remaining = self._seed_seconds - elapsed
         if remaining is None:
             return t("Estimating time…")
         if remaining < 1.0:

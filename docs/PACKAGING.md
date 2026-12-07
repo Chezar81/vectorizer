@@ -120,6 +120,24 @@ Regenerate the `.icns` icon anytime with:
 python scripts/make-icns.py
 ```
 
+## Keeping the binary small
+
+Self-contained builds used to balloon past ~800 MB unpacked (~230 MB `.deb`)
+because the packaging venv had full `PySide6` + Addons + WebEngine, and the
+specs used `collect_all("PySide6")`.
+
+Current packaging:
+
+1. Build scripts run `scripts/ensure-packaging-deps.sh` (or `.ps1`) so only
+   **PySide6-Essentials** is installed — WebEngine / Addons / Pdf are removed.
+2. Specs share `packaging/pyi_helpers.py`, which collects PySide6 then drops
+   QML/Quick, Multimedia, designer tools, stubs, translations, and unused
+   plugin groups. The GUI only needs QtCore / Gui / Widgets / Svg.
+
+On Linux this lands around **~250 MB unpacked / ~70 MB `.deb`** (was ~800 MB /
+~230 MB). Windows zip and macOS DMG should shrink similarly after a clean
+rebuild. Do not reinstall the `PySide6` meta-package into the packaging venv.
+
 ## AppImage / Flatpak
 
 **Not claimed ready.** Do not publish an AppImage until an actual artifact is built
