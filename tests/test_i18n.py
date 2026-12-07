@@ -37,6 +37,31 @@ def test_translate_switches_and_falls_back(qapp: QApplication) -> None:
     set_language(LANG_EN, persist=False)
 
 
+def test_german_welcome_steps_align_wrapped_text_with_bullets(
+    qapp: QApplication,
+) -> None:
+    from PySide6.QtCore import Qt
+
+    from vectorizer.gui.welcome import WelcomeView
+
+    previous_language = current_language()
+    try:
+        set_language(LANG_DE, persist=False)
+        view = WelcomeView()
+        view.resize(632, 570)
+        view.show()
+        qapp.processEvents()
+
+        assert view._step_labels[1].height() > view._step_labels[1].fontMetrics().height()
+        assert all(
+            label.alignment() & Qt.AlignmentFlag.AlignTop
+            for label in view._step_labels
+        )
+        view.close()
+    finally:
+        set_language(previous_language, persist=False)
+
+
 def test_language_persists_across_load(qapp: QApplication, tmp_path, monkeypatch) -> None:
     from vectorizer.gui import i18n as i18n_mod
 
