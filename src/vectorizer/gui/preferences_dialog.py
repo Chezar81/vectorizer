@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QTabWidget,
@@ -74,13 +76,17 @@ def _path_row(edit: QLineEdit, *buttons: QPushButton) -> QWidget:
 
 
 def _tab_page(*widgets: QWidget) -> QWidget:
-    page = QWidget()
-    layout = QVBoxLayout(page)
+    content = QWidget()
+    layout = QVBoxLayout(content)
     layout.setContentsMargins(12, 12, 12, 12)
     layout.setSpacing(12)
     for widget in widgets:
         layout.addWidget(widget)
     layout.addStretch(1)
+    page = QScrollArea()
+    page.setWidgetResizable(True)
+    page.setFrameShape(QFrame.Shape.NoFrame)
+    page.setWidget(content)
     return page
 
 
