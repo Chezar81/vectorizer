@@ -311,6 +311,28 @@ def test_preferences_dialog_save_and_load_shows_form(
     dialog.close()
 
 
+def test_preferences_dialog_tabs_scroll_with_compact_window(isolated_prefs, qapp) -> None:
+    from PySide6.QtWidgets import QScrollArea
+
+    from vectorizer.gui.preferences_dialog import PreferencesDialog
+
+    dialog = PreferencesDialog()
+    dialog.resize(780, 560)
+    dialog.show()
+    qapp.processEvents()
+
+    assert dialog.height() <= 600
+    for index in range(dialog.tabs.count()):
+        page = dialog.tabs.widget(index)
+        assert isinstance(page, QScrollArea)
+        dialog.tabs.setCurrentIndex(index)
+        qapp.processEvents()
+        has_overflow = page.verticalScrollBar().maximum() > 0
+        assert has_overflow is (index == 1)
+
+    dialog.close()
+
+
 def test_compute_mode_preview_and_refresh(isolated_prefs, monkeypatch) -> None:
     from vectorizer.gui.preferences_dialog import PreferencesDialog
     from vectorizer.hardware.probe import GpuInfo, HardwareProfile
