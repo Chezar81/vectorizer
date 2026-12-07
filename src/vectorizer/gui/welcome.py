@@ -62,6 +62,7 @@ class WelcomeView(QWidget):
             text = QLabel()
             text.setObjectName("welcomeStep")
             text.setWordWrap(True)
+            text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             text.setMinimumWidth(0)
             text.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             line.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
