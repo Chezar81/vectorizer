@@ -700,6 +700,14 @@ _DE: dict[str, str] = {
     "Mint Aqua": "Mint Aqua",
     # --- Status / messages ---
     "About Vectorizer": "Über Vectorizer",
+    "If you find Vectorizer useful, you can support its development.": (
+        "Wenn Ihnen Vectorizer gefällt, können Sie die Entwicklung unterstützen."
+    ),
+    "Buy Me a Coffee": "Buy Me a Coffee",
+    "Could not open support page": "Unterstützungsseite konnte nicht geöffnet werden",
+    "Please open https://buymeacoffee.com/chezar81 in your browser.": (
+        "Bitte öffnen Sie https://buymeacoffee.com/chezar81 in Ihrem Browser."
+    ),
     "<b>Vectorizer {version}</b>"
     "<p>An independent desktop application for Linux, macOS, and "
     "Windows that turns bitmap images into editable vector paths. "

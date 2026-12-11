@@ -146,6 +146,13 @@ See `docs/PACKAGING.md` for building packages yourself.
 - **Windows:** `.\scripts\build-windows-exe.ps1` on Windows, or the
   **Build Windows EXE** GitHub Action.
 
+## Support
+
+If you find Vectorizer useful, you can support its continued development and
+future open-source tools by buying me a coffee. Thank you for your support!
+
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/chezar81)
+
 ## License
 
 Application code: MIT (see `LICENSE`).

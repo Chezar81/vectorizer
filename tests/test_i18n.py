@@ -116,3 +116,66 @@ def test_main_window_language_switch(qapp: QApplication, tmp_path, monkeypatch) 
     window._set_ui_language(LANG_EN)
     assert window.panel.vectorize_btn.text() == "Vectorize"
     window.close()
+
+
+@pytest.mark.parametrize(
+    ("language", "support_text"),
+    [
+        (LANG_EN, "If you find Vectorizer useful, you can support its development."),
+        (LANG_DE, "Wenn Ihnen Vectorizer gefällt, können Sie die Entwicklung unterstützen."),
+    ],
+)
+@pytest.mark.parametrize("opens", [True, False])
+def test_about_support_button(
+    qapp: QApplication, tmp_path, monkeypatch, language: str, support_text: str, opens: bool
+) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QDesktopServices
+    from PySide6.QtWidgets import QMessageBox
+
+    from vectorizer.gui import i18n as i18n_mod
+    from vectorizer.gui.main_window import MainWindow
+    from vectorizer.presets import set_presets_dir_override
+
+    monkeypatch.setattr(
+        i18n_mod, "_ui_settings",
+        lambda: QSettings(str(tmp_path / "vectorizer-ui.ini"), QSettings.Format.IniFormat),
+    )
+    set_presets_dir_override(tmp_path / "presets-i18n")
+    window = MainWindow()
+    previous_language = current_language()
+    set_language(language, persist=False)
+    opened: list[str] = []
+    warnings: list[str] = []
+    observed: dict[str, str] = {}
+    monkeypatch.setattr(
+        QDesktopServices, "openUrl",
+        lambda url: opened.append(url.toString()) or opens,
+    )
+    monkeypatch.setattr(
+        QMessageBox, "warning",
+        lambda parent, title, text: warnings.append(text),
+    )
+
+    def interact() -> None:
+        box = qapp.activeModalWidget()
+        if not isinstance(box, QMessageBox):
+            return
+        observed["text"] = box.informativeText()
+        for button in box.buttons():
+            if button.text() == "Buy Me a Coffee":
+                button.click()
+                break
+        box.accept()
+
+    try:
+        QTimer.singleShot(0, interact)
+        window.about_act.trigger()
+        assert observed["text"] == support_text
+        assert opened == ["https://buymeacoffee.com/chezar81"]
+        assert bool(warnings) is not opens
+        if warnings:
+            assert "https://buymeacoffee.com/chezar81" in warnings[0]
+    finally:
+        set_language(previous_language, persist=False)
+        window.close()

@@ -10,12 +10,13 @@ from typing import Callable
 
 import numpy as np
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSettings, QSize, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QCloseEvent,
     QColor,
+    QDesktopServices,
     QDragEnterEvent,
     QDropEvent,
     QIcon,
@@ -674,9 +675,10 @@ class MainWindow(QMainWindow):
         update_preferences(export_dir=str(dest.parent))
 
     def _about(self) -> None:
-        QMessageBox.about(
-            self,
-            t("About Vectorizer"),
+        box = QMessageBox(self)
+        box.setWindowTitle(t("About Vectorizer"))
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
             tf(
                 "<b>Vectorizer {version}</b>"
                 "<p>An independent desktop application for Linux, macOS, and "
@@ -696,6 +698,22 @@ class MainWindow(QMainWindow):
                 version=__version__,
             ),
         )
+        box.setInformativeText(
+            t("If you find Vectorizer useful, you can support its development.")
+        )
+        support = box.addButton(t("Buy Me a Coffee"), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Ok)
+
+        def open_support_page() -> None:
+            if not QDesktopServices.openUrl(QUrl("https://buymeacoffee.com/chezar81")):
+                QMessageBox.warning(
+                    box,
+                    t("Could not open support page"),
+                    t("Please open https://buymeacoffee.com/chezar81 in your browser."),
+                )
+
+        support.clicked.connect(open_support_page)
+        box.exec()
 
     def _set_appearance(self, mode: str) -> None:
         from vectorizer.gui.theme import apply_appearance, set_appearance_mode
