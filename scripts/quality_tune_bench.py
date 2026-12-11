@@ -60,7 +60,25 @@ def _composite_on_white(rgba: np.ndarray, *, premultiplied: bool = False) -> np.
     return rgb + 255.0 * (1.0 - alpha)
 
 
-def _rmse(original: Image.Image, svg: str, *, max_side: int = 512) -> float | None:
+def _reconstruction_errors(source: np.ndarray, rendered: np.ndarray) -> dict[str, float]:
+    source_alpha = source[..., 3:4] / 255.0
+    source_black = source[..., :3] * source_alpha
+    rendered_black = rendered[..., :3]
+    white_diff = _composite_on_white(source) - _composite_on_white(
+        rendered, premultiplied=True
+    )
+    black_diff = source_black - rendered_black
+    alpha_diff = source[..., 3] - rendered[..., 3]
+    return {
+        "rmse": float(np.sqrt((white_diff ** 2).mean())),
+        "rmse_black": float(np.sqrt((black_diff ** 2).mean())),
+        "alpha_rmse": float(np.sqrt((alpha_diff ** 2).mean())),
+    }
+
+
+def _rmse_metrics(
+    original: Image.Image, svg: str, *, max_side: int = 512
+) -> dict[str, float] | None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         from PySide6.QtCore import QByteArray, QSize, Qt
@@ -98,11 +116,12 @@ def _rmse(original: Image.Image, svg: str, *, max_side: int = 512) -> float | No
     rendered[..., 3] = bgra[..., 3]
     src_arr = np.asarray(src, dtype=np.float32)
     ren = rendered.astype(np.float32)
-    # QImage stores the rendered pixels as premultiplied BGRA.
-    diff = _composite_on_white(src_arr) - _composite_on_white(
-        ren, premultiplied=True
-    )
-    return float(np.sqrt((diff ** 2).mean()))
+    return _reconstruction_errors(src_arr, ren)
+
+
+def _rmse(original: Image.Image, svg: str, *, max_side: int = 512) -> float | None:
+    metrics = _rmse_metrics(original, svg, max_side=max_side)
+    return None if metrics is None else metrics["rmse"]
 
 
 def main() -> None:
@@ -196,8 +215,9 @@ def main() -> None:
                 row["svg_bytes"] = len(svg.encode("utf-8"))
                 row["wall_s"] = round(wall, 3)
                 row["warnings"] = list(result.warnings)
-                rmse = _rmse(trace_image, svg)
-                row["rmse"] = None if rmse is None else round(rmse, 3)
+                metrics = _rmse_metrics(trace_image, svg)
+                for key in ("rmse", "rmse_black", "alpha_rmse"):
+                    row[key] = None if metrics is None else round(metrics[key], 3)
                 svg_dir = args.out / tag / "svg"
                 svg_dir.mkdir(parents=True, exist_ok=True)
                 (svg_dir / f"{path.name}.svg").write_text(svg, encoding="utf-8")

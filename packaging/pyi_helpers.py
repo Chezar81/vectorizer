@@ -332,4 +332,9 @@ def collect_vtracer_all() -> tuple[list, list, list]:
 
 
 def package_datas() -> list:
-    return collect_data_files("vectorizer", includes=["py.typed", "resources/icons/*"])
+    root = Path(__file__).resolve().parents[1]
+    return [
+        *collect_data_files("vectorizer", includes=["py.typed", "resources/icons/*"]),
+        (str(root / "LICENSE"), "."),
+        (str(root / "docs" / "THIRD_PARTY_LICENSES.md"), "."),
+    ]

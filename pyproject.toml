@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vectorizer"
-version = "0.6.2"
+version = "0.6.3"
 description = "Offline desktop raster-to-vector app (Linux, macOS, Windows) with Automatic tracing"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -49,3 +49,6 @@ addopts = "-q"
 
 [tool.setuptools.package-data]
 vectorizer = ["py.typed", "resources/icons/*"]
+
+[tool.setuptools.data-files]
+"share/doc/vectorizer" = ["docs/THIRD_PARTY_LICENSES.md"]

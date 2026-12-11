@@ -228,6 +228,21 @@ class VTracerBackend:
         if not isinstance(svg_text, str) or "<svg" not in svg_text.lower():
             raise TraceError("VTracer did not return SVG markup.")
         svg_text = _normalize_svg(svg_text, factor, image.size)
+        if (
+            validated.workflow.value == "automatic"
+            and validated.colormode.value == "binary"
+            and not validated.remove_background
+            and image.convert("RGBA").getchannel("A").getextrema()[0] == 255
+        ):
+            root = re.search(r"<svg\b[^>]*>", svg_text)
+            if root is None:
+                raise TraceError("VTracer returned SVG without a root element.")
+            r, g, b = validated.background_rgb_tuple()
+            if max(r, g, b) < 128:
+                r, g, b = (255, 255, 255)
+            w, h = image.size
+            background = f'<path d="M 0 0 H {w} V {h} H 0 Z" fill="#{r:02x}{g:02x}{b:02x}"/>'
+            svg_text = svg_text[: root.end()] + background + svg_text[root.end() :]
         document = parse_svg_document(svg_text, backend_name=self.name)
         report(STAGE_SVG, 1.0)
         warnings: list[str] = []
