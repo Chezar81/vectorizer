@@ -1,4 +1,9 @@
-# Vectorizer
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="src/vectorizer/resources/icons/wordmark-dark.png">
+    <img alt="Vectorizer" src="src/vectorizer/resources/icons/wordmark.png" width="480">
+  </picture>
+</h1>
 
 Independent, offline raster-to-vector desktop application for **Linux**,
 **macOS**, and **Windows**. It imports a bitmap, classifies the content in
