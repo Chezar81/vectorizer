@@ -149,7 +149,8 @@ See `docs/PACKAGING.md` for building packages yourself.
 ## Support
 
 If you find Vectorizer useful, you can support its continued development and
-future open-source tools by buying me a coffee. Thank you for your support!
+future open-source tools through [GitHub Sponsors](https://github.com/sponsors/Chezar81)
+or by buying me a coffee. Thank you for your support!
 
 [![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/chezar81)
 
