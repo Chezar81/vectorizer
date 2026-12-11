@@ -337,6 +337,20 @@ def test_thin_lines_keep_low_speckle(fixtures: dict[str, Path]) -> None:
     }
 
 
+def test_dense_black_white_art_keeps_binary_tracing() -> None:
+    import numpy as np
+
+    from vectorizer.domain.settings import ColorMode
+
+    pixels = np.indices((300, 300)).sum(axis=0) % 2 * 255
+    image = Image.fromarray(pixels.astype(np.uint8), mode="L").convert("RGB")
+
+    analysis = analyze_image(image)
+
+    assert analysis.content_kind == ContentKind.BINARY_MARK
+    assert analysis.suggested.colormode == ColorMode.BINARY
+
+
 def test_pixel_art_uses_pixel_paths() -> None:
     image = Image.new("RGB", (48, 48), "white")
     draw = ImageDraw.Draw(image)

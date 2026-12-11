@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import math
+
+import pytest
+
 from vectorizer.vectorize.curves import (
+    ArcSegment,
     _corner_ids,
+    _fit_arc_span,
+    _fit_span,
     _forward,
     cubics_to_path_d,
     fit_closed_contour,
@@ -62,8 +69,6 @@ def test_fit_closed_contour_returns_closed_cubics() -> None:
 
 
 def test_fit_circle_polyline_stays_within_tolerance() -> None:
-    import math
-
     from vectorizer.vectorize.curves import ArcSegment, segments_to_path_d
 
     points = [
@@ -78,6 +83,41 @@ def test_fit_circle_polyline_stays_within_tolerance() -> None:
     assert all(isinstance(seg, ArcSegment) for seg in curves)
     for seg in curves:
         assert abs(seg.radius - 30.0) < 1.0
+
+
+@pytest.mark.parametrize("endpoint_radius", [99.5, 100.5])
+def test_noisy_semicircle_does_not_collapse_to_a_chord(endpoint_radius: float) -> None:
+    points = [
+        (
+            (endpoint_radius if i in (0, 40) else 100.0) * math.cos(math.pi * i / 40),
+            (endpoint_radius if i in (0, 40) else 100.0) * math.sin(math.pi * i / 40),
+        )
+        for i in range(41)
+    ]
+    assert _fit_arc_span(points, 1.0, closed=False) is None
+    fitted = _fit_span(points, 1.0)
+    assert fitted
+    assert not any(isinstance(segment, ArcSegment) for segment in fitted)
+    assert max(max(segment[1][1], segment[2][1]) for segment in fitted) > 90
+
+
+def test_sparse_circle_samples_do_not_bend_a_straight_edge() -> None:
+    points = [
+        (100 * math.cos(angle), 100 * math.sin(angle))
+        for angle in (0.0, 1.0, 1.05, 1.1, 1.15, 1.2)
+    ]
+    assert _fit_arc_span(points, 1.0, closed=False) is None
+
+
+def test_arc_radius_remains_valid_after_coordinate_rounding() -> None:
+    from vectorizer.vectorize.curves import segments_to_path_d
+
+    start = (-73.1271511775, 69.4867473874)
+    end = (52.7549237953, -48.9861948521)
+    arc = ArcSegment(start, end, math.dist(start, end) / 2, False, True)
+    path = segments_to_path_d([arc], decimals=1)
+
+    assert " A 86.5 86.5 " in path
 
 
 def test_straight_spans_emit_lineto() -> None:

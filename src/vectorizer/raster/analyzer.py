@@ -87,6 +87,8 @@ class ImageMetrics:
     slow_ramp: float
     # Share of near-neutral pixels that are close to black or white.
     binary_tone_fraction: float
+    # Exact two-color images may contain colored or mid-tone inks.
+    two_color_has_non_binary_ink: bool
 
 
 @dataclass(frozen=True)
@@ -453,7 +455,21 @@ def analyze_image(
             from vectorizer.raster.palette import prune_aa_fringe
 
             palette = prune_aa_fringe(image, palette)
-    base = replace(base, edge_treatment=treatment, palette=palette)
+    # Keep blended contours detailed except in Fast, where compact paths take
+    # priority. Balanced retains a little more smoothing than High.
+    retain_blend_detail = (
+        treatment == EdgeTreatment.BLENDED and quality != AutomaticQuality.FAST
+    )
+    contour_smoothness = base.contour_smoothness
+    if retain_blend_detail:
+        contour_smoothness = 0 if quality == AutomaticQuality.HIGH else 10
+    base = replace(
+        base,
+        edge_treatment=treatment,
+        palette=palette,
+        contour_smoothness=contour_smoothness,
+        node_budget=100 if retain_blend_detail else base.node_budget,
+    )
     suggested = apply_automatic_quality(
         base, quality, photo_like=photo_like, content_kind=kind
     )
@@ -507,6 +523,15 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
     ink_outline_score = _ink_outline_score(rgb, alpha if has_alpha else None)
     slow_ramp = _slow_ramp_fraction(rgb)
     binary_tone_fraction = _binary_tone_fraction(rgb)
+    colors = rgb.getcolors(maxcolors=2) if exact and unique is not None and unique <= 2 else None
+    two_color_has_non_binary_ink = bool(
+        colors
+        and any(
+            max(color) - min(color) > 6
+            or 24 < 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2] < 231
+            for _, color in colors
+        )
+    )
 
     return ImageMetrics(
         width=width,
@@ -530,6 +555,7 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
         ink_outline_score=ink_outline_score,
         slow_ramp=slow_ramp,
         binary_tone_fraction=binary_tone_fraction,
+        two_color_has_non_binary_ink=two_color_has_non_binary_ink,
     )
 
 
@@ -1648,6 +1674,15 @@ def _settings_for_kind(kind: ContentKind, m: ImageMetrics) -> TraceSettings:
 
     if kind == ContentKind.BINARY_MARK:
         mode = PathFitMode.POLYGON if min(m.width, m.height) <= 256 else PathFitMode.SPLINE
+        # Two distinct colors are not necessarily black and white. Binary
+        # VTracer also treats transparent pixels as ink rather than an alpha mask.
+        dark_background = (
+            m.background_rgb is not None
+            and max(m.background_rgb) < 128
+            and m.background_confidence >= 0.78
+            and m.border_match_ratio >= 0.55
+        )
+        use_color = m.has_alpha or m.two_color_has_non_binary_ink or dark_background
         # Nested holes / rings: both ink and paper occupy meaningful area.
         # Also honor true alpha silhouettes that are not full-bleed.
         hierarchical = (
@@ -1660,7 +1695,7 @@ def _settings_for_kind(kind: ContentKind, m: ImageMetrics) -> TraceSettings:
         )
         return TraceSettings(
             workflow=WorkflowMode.AUTOMATIC,
-            colormode=ColorMode.BINARY,
+            colormode=ColorMode.COLOR if use_color else ColorMode.BINARY,
             hierarchical=hierarchical,
             mode=mode,
             # Exactly two colours means no AA/JPEG specks to filter; a floor
@@ -1675,7 +1710,7 @@ def _settings_for_kind(kind: ContentKind, m: ImageMetrics) -> TraceSettings:
                     else int(4 * area_scale),
                 )
             ),
-            color_precision=6,
+            color_precision=8 if use_color else 6,
             layer_difference=16,
             corner_threshold=50 if m.corner_sharpness > 0.5 else 60,
             length_threshold=3.8,
@@ -2041,6 +2076,15 @@ def _should_remove_background(kind: ContentKind, m: ImageMetrics) -> bool:
     # Knocking them out leaves the mark floating on white and destroys the mark.
     br, bg, bb = m.background_rgb
     if max(br, bg, bb) <= 40:
+        return False
+    # A full-bleed coloured logo often uses its border colour as part of the
+    # mark itself; removing it can erase both the backdrop and interior shapes.
+    if (
+        kind == ContentKind.FLAT_LOGO
+        and m.opaque_ratio > 0.995
+        and m.border_match_ratio > 0.97
+        and max(br, bg, bb) - min(br, bg, bb) >= 20
+    ):
         return False
     # Background must cover a meaningful outer frame but not the whole image.
     if m.opaque_ratio > 0.995 and m.border_match_ratio > 0.97 and kind == ContentKind.FLAT_LOGO:

@@ -300,7 +300,17 @@ def segments_to_path_d(segments: Sequence[PathSegment], *, decimals: int) -> str
             if segment.radius >= 1e-3 and chord <= 2.0 * segment.radius + 1e-2:
                 large = 1 if segment.large_arc else 0
                 sweep = 1 if segment.sweep else 0
-                radius = fmt.format(segment.radius)
+                rounded_start = tuple(float(fmt.format(value)) for value in cursor)
+                rounded_end = tuple(float(fmt.format(value)) for value in end)
+                rounded_chord = _hypot(
+                    rounded_end[0] - rounded_start[0],
+                    rounded_end[1] - rounded_start[1],
+                )
+                radius_value = float(fmt.format(segment.radius))
+                if 2.0 * radius_value < rounded_chord:
+                    scale = 10 ** places
+                    radius_value = math.ceil(rounded_chord * scale / 2.0) / scale
+                radius = fmt.format(radius_value)
                 parts.append(
                     f"A {radius} {radius} 0 {large} {sweep} {xy(end)}"
                 )
@@ -356,7 +366,23 @@ def _fit_arc_span(
             delta += 2.0 * math.pi
         unwrapped.append(prev + delta)
     total = unwrapped[-1] - unwrapped[0]
+    deltas = [b - a for a, b in zip(unwrapped, unwrapped[1:])]
     if closed:
+        closing = (angles[0] - angles[-1] + math.pi) % (2.0 * math.pi) - math.pi
+        deltas.append(closing)
+    direction = 1.0 if sum(deltas) > 0 else -1.0
+    if any(
+        direction * delta * radius < -limit
+        or radius * (1.0 - math.cos(abs(delta) * 0.5)) > limit
+        for delta in deltas
+    ):
+        return None
+    if not closed and abs(total) >= 2.0 * math.pi:
+        return None
+    if closed:
+        winding = sum(deltas)
+        if abs(abs(winding) - 2.0 * math.pi) > 0.1:
+            return None
         # Polygon area must match a filled disk — crescents / C-shapes that
         # merely hug a circle must not become a solid A-circle.
         poly_area = 0.0
@@ -368,19 +394,12 @@ def _fit_arc_span(
             return None
         # Prefer a full circle expressed as two half-arcs (SVG cannot close a
         # 360° arc from a point onto itself in one command).
-        if abs(abs(total) - 2.0 * math.pi) > 0.35 and abs(total) < 0.35:
-            # Angle wrap failed; force a full turn from winding of the ring.
-            area = 0.0
-            for a, b in zip(pts, pts[1:] + pts[:1]):
-                area += (b[0] - a[0]) * (b[1] + a[1])
-            total = 2.0 * math.pi if area >= 0 else -2.0 * math.pi
-        sweep_cw = total > 0
-        mid_angle = unwrapped[0] + total * 0.5
-        mid = (
-            centre[0] + radius * math.cos(mid_angle),
-            centre[1] + radius * math.sin(mid_angle),
-        )
+        sweep_cw = winding > 0
         start = pts[0]
+        radius = _hypot(start[0] - centre[0], start[1] - centre[1])
+        if any(abs(_hypot(x - centre[0], y - centre[1]) - radius) > limit for x, y in pts):
+            return None
+        mid = (2.0 * centre[0] - start[0], 2.0 * centre[1] - start[1])
         return (
             ArcSegment(start=start, end=mid, radius=radius, large_arc=False, sweep=sweep_cw),
             ArcSegment(start=mid, end=start, radius=radius, large_arc=False, sweep=sweep_cw),
@@ -389,6 +408,21 @@ def _fit_arc_span(
         return None
     sweep_cw = total > 0
     large = abs(total) > math.pi
+    # SVG reconstructs the circle from the endpoints and radius, not from our
+    # fitted centre. Near a semicircle, tiny endpoint errors can make the
+    # radius impossible or move that reconstructed centre a long way.
+    if chord <= 1e-9 or chord > 2.0 * radius:
+        return None
+    offset = math.sqrt(max(0.0, radius * radius - (chord * 0.5) ** 2))
+    side = 1.0 if large != sweep_cw else -1.0
+    cx = (pts[0][0] + pts[-1][0]) * 0.5 - side * (
+        pts[-1][1] - pts[0][1]
+    ) * offset / chord
+    cy = (pts[0][1] + pts[-1][1]) * 0.5 + side * (
+        pts[-1][0] - pts[0][0]
+    ) * offset / chord
+    if any(abs(_hypot(x - cx, y - cy) - radius) > limit for x, y in pts):
+        return None
     return (
         ArcSegment(
             start=pts[0],

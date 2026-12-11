@@ -14,7 +14,7 @@ comparison views, presets, PDF/PNG, segmentation editor, `.vproj` projects are
 | --- | --- | --- |
 | Content classification | implemented | Binary / logo / pixel / line / illustration / photo / gradient |
 | Resolution-scaled speckle | implemented | Larger rasters get proportionally stronger cleanup |
-| Auto background knock-out | implemented | Corner + border consensus; skipped for photos / real alpha |
+| Auto background knock-out | implemented | Corner + border consensus; skipped for photos, real alpha, and full-bleed colored logo backgrounds |
 | Cutout hierarchy for holes | implemented | Binary marks with nested ink/paper |
 | Palette pre-quantize | implemented | Photos/illustrations; dithering disabled |
 | Noise smooth preprocess | implemented | Optional median on RGB; Automatic for noisy photos |
@@ -60,7 +60,7 @@ Inspired by Vector Magic Desktop Edition’s wizard model (not a port of its fit
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Artwork vs photo quality split | implemented | Fast/Balanced/High: artwork = input blend width; photo = shape budget |
+| Artwork vs photo quality split | implemented | Fast/Balanced/High: artwork = input blend width; photo = shape budget. Balanced/High use less contour smoothing on blended artwork, potentially increasing tracing time and SVG size |
 | Contour smoothness vs node budget | implemented | Separate Advanced sliders; DP simplify before cubic fit; `path_precision` stays decimals |
 | AA artifact rejection | implemented | None / Moderate / Aggressive on the blend fringe path |
 | Transparency advice | implemented | Detects hard 1-bit alpha and recommends leave / flatten-white / flatten-custom |

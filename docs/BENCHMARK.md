@@ -29,10 +29,17 @@ python scripts/quality_tune_bench.py \
 
 After an algorithm change, rerun with `--after` and the same output directory.
 The benchmark stores the traced SVGs and compares rasterized SVG output with
-the original images using RMSE, path count, SVG size, and elapsed time.
-By default, tracing is capped at 800 px on the longest side for a practical
-full-corpus run; `--max-side 0` traces at native resolution. Image analysis
-still uses the original input, and reports include both source and trace sizes.
+the original images using RMSE on white and black backgrounds, alpha RMSE,
+path count, SVG size, and elapsed time. The black-background and alpha metrics
+help expose transparency errors hidden by white compositing. Automatic
+background removal can intentionally produce differences from the original.
+RMSE comparisons render at up to 512 px on the longest side.
+By default, tracing input is capped at 800 px on the longest side for a
+practical full-corpus run; `--max-side 0` passes the original-sized input to
+the tracer. Individual tracers may still downscale internally. Image analysis
+uses the original input, and reports include both source and trace input sizes.
+Use original-sized inputs for final checks: resizing can hide contour-fitting
+failures.
 
 ## Recorded fields
 
