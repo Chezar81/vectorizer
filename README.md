@@ -153,7 +153,7 @@ future open-source tools through [GitHub Sponsors](https://github.com/sponsors/C
 or by buying me a coffee. Thank you for your support!
 
 <a href="https://buymeacoffee.com/chezar81">
-  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" width="160">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" width="320">
 </a>
 
 ## License
