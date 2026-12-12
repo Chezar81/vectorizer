@@ -152,7 +152,9 @@ If you find Vectorizer useful, you can support its continued development and
 future open-source tools through [GitHub Sponsors](https://github.com/sponsors/Chezar81)
 or by buying me a coffee. Thank you for your support!
 
-[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/chezar81)
+<a href="https://buymeacoffee.com/chezar81">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" width="160">
+</a>
 
 ## License
 
