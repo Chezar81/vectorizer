@@ -25,6 +25,8 @@ tests/fixtures/*.tif
 tests/fixtures/*.tiff
 *.svg
 !tests/fixtures/**/*.svg
+!src/vectorizer/resources/icons/vectorizer.svg
+!packaging/icons/hicolor/scalable/apps/vectorizer.svg
 .DS_Store
 *.orig
 .coverage

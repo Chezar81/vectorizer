@@ -28,6 +28,12 @@ This writes:
 No administrator privileges. Ensure `~/.local/bin` is on your `PATH` for the
 shell command; the menu entry uses an absolute path and does not need that.
 
+The approved 1024px app icon is `src/vectorizer/resources/icons/vectorizer.png`.
+After changing it, run `python scripts/make-app-icons.py` to regenerate the
+bundled and Linux icon variants. The SVG fallbacks embed the same raster artwork;
+they are not editable vector drawings. Windows and macOS build scripts generate
+their icon containers from the resulting 512px PNG.
+
 ### Wheel
 
 ```bash

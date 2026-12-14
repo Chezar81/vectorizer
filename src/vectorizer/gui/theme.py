@@ -665,6 +665,9 @@ def mint_stylesheet(colors: ThemeColors) -> str:
         background-color: {accent};
         border-radius: 8px;
     }}
+    QWidget#welcomeView {{
+        border-left: 1px solid {border};
+    }}
     QFrame#welcomeCard {{
         background: {base};
         border: 1px solid {border};
@@ -674,11 +677,6 @@ def mint_stylesheet(colors: ThemeColors) -> str:
         border: 2px solid {accent};
     }}
     QWidget#welcomeRow, QWidget#optionBlock {{
-        background: transparent;
-    }}
-    QLabel#welcomeTitle {{
-        font-size: 22px;
-        font-weight: 600;
         background: transparent;
     }}
     QLabel#welcomeLead, QLabel#welcomeFormats {{

@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
     QDropEvent,
+    QPalette,
     QPixmap,
-    QTextDocument,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -33,11 +33,9 @@ class WelcomeView(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("welcomeView")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setAcceptDrops(True)
-
-        self._title = QLabel()
-        self._title.setObjectName("welcomeTitle")
-        self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         self._lead = QLabel()
         self._lead.setObjectName("welcomeLead")
@@ -90,18 +88,18 @@ class WelcomeView(QWidget):
         buttons.addWidget(self.paste_btn)
         buttons.addStretch(1)
 
-        self._icon = QLabel()
-        self._icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_file = icon_path("vectorizer.png")
-        if icon_file.is_file():
-            self._icon.setPixmap(
-                QPixmap(str(icon_file)).scaled(
-                    64,
-                    64,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+        self._logo = QLabel()
+        self._logo.setObjectName("welcomeLogo")
+        self._logo.setAccessibleName("Vectorizer")
+        self._logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._logo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._logos = {}
+        for dark, name in ((False, "wordmark.png"), (True, "wordmark-dark.png")):
+            path = icon_path(name)
+            pixmap = QPixmap(str(path))
+            if pixmap.isNull():
+                raise RuntimeError(f"Unable to load welcome logo: {path}")
+            self._logos[dark] = pixmap
 
         self._card = QFrame()
         self._card.setObjectName("welcomeCard")
@@ -110,8 +108,7 @@ class WelcomeView(QWidget):
         card_layout = QVBoxLayout(self._card)
         card_layout.setContentsMargins(28, 28, 28, 24)
         card_layout.setSpacing(14)
-        card_layout.addWidget(self._icon)
-        card_layout.addWidget(self._title)
+        card_layout.addWidget(self._logo)
         card_layout.addWidget(self._lead)
         card_layout.addSpacing(4)
         card_layout.addLayout(steps)
@@ -128,7 +125,13 @@ class WelcomeView(QWidget):
         row.addStretch(1)
         outer.addLayout(row)
         outer.addStretch(1)
+        self._update_logo()
         self.retranslate_ui()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and hasattr(self, "_card"):
+            self._update_logo()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -136,28 +139,28 @@ class WelcomeView(QWidget):
         self.layout().setContentsMargins(margin, margin, margin, margin)
         width = max(220, min(460, event.size().width() - margin * 2))
         self._card.setFixedWidth(width)
+        self._update_logo()
         self._fit_copy()
+
+    def _update_logo(self) -> None:
+        dark = self.palette().color(QPalette.ColorRole.Base).lightness() < 128
+        width = max(1, min(320, self._card.width() - 56))
+        self._logo.setPixmap(
+            self._logos[dark].scaledToWidth(
+                width, Qt.TransformationMode.SmoothTransformation
+            )
+        )
 
     def _fit_copy(self) -> None:
         """Give wrapped labels a real width so long lines stay inside the card."""
         inner = max(160, self._card.width() - 56)
         step_width = max(120, inner - 32)
-        self._size_wrapped(self._lead, inner)
-        self._size_wrapped(self._formats, inner)
+        self._lead.setFixedWidth(inner)
+        self._formats.setFixedWidth(inner)
         for label in self._step_labels:
-            self._size_wrapped(label, step_width)
-
-    @staticmethod
-    def _size_wrapped(label: QLabel, width: int) -> None:
-        label.setFixedWidth(width)
-        document = QTextDocument()
-        document.setDefaultFont(label.font())
-        document.setPlainText(label.text())
-        document.setTextWidth(width)
-        label.setFixedHeight(max(int(document.size().height()) + 2, label.fontMetrics().height()))
+            label.setFixedWidth(step_width)
 
     def retranslate_ui(self) -> None:
-        self._title.setText("Vectorizer")
         self._lead.setText(t("Turn a bitmap into editable vector paths."))
         steps = (
             t("Open an image, or drop one on this window."),
