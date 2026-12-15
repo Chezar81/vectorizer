@@ -33,3 +33,15 @@ tests/fixtures/*.tiff
 htmlcov/
 
 .local-libs/
+
+# Internal material: never publish
+algorithm_improvement_pics/
+docs/*
+!docs/PACKAGING.md
+!docs/THIRD_PARTY_LICENSES.md
+!docs/DXF_NOTES.md
+!docs/TROUBLESHOOTING.md
+.cursor/
+.cursor-chats/
+.tmphome/
+VectorMagic/
