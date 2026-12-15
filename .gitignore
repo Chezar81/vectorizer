@@ -45,3 +45,4 @@ docs/*
 .cursor-chats/
 .tmphome/
 VectorMagic/
+tests/

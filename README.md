@@ -149,16 +149,6 @@ the NVIDIA driver and CUDA runtime separately (see the
 The standard installers do not bundle CuPy. AMD and Apple GPU compute backends
 are not implemented; these systems use the CPU.
 
-## Tests
-
-```bash
-source .venv/bin/activate
-QT_QPA_PLATFORM=offscreen python -m pytest
-```
-
-Tests that use images from the local `test_pictures` corpus are skipped when
-those images are not present in the checkout.
-
 ## Packaging (developers)
 
 See `docs/PACKAGING.md` for building packages yourself.
