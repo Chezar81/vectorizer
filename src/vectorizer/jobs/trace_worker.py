@@ -35,6 +35,7 @@ def run_trace(
             soft_source.load()
             soft_source = soft_source.convert("RGBA")
         content_kind = None
+        preserve_input_labels = False
         if meta_path is not None and meta_path.is_file():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -43,11 +44,17 @@ def run_trace(
             raw_kind = meta.get("content_kind") if isinstance(meta, dict) else None
             if isinstance(raw_kind, str) and raw_kind.strip():
                 content_kind = raw_kind.strip()
+            preserve_input_labels = (
+                bool(meta.get("preserve_input_labels"))
+                if isinstance(meta, dict)
+                else False
+            )
         result = trace_prepared(
             loaded.image,
             settings,
             soft_source=soft_source,
             content_kind=content_kind,
+            preserve_input_labels=preserve_input_labels,
             on_progress=make_emitter(True),
         )
         output_svg.write_text(result.document.raw_svg, encoding="utf-8")

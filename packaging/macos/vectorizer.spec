@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from runpy import run_path
 
 from PyInstaller.building.api import COLLECT, EXE, PYZ
 from PyInstaller.building.osx import BUNDLE
@@ -16,6 +17,7 @@ if sys.platform != "darwin":
 
 ROOT = Path(SPECPATH).resolve().parents[1]
 SRC = ROOT / "src"
+VERSION = run_path(str(SRC / "vectorizer" / "__init__.py"))["__version__"]
 ICON = Path(SPECPATH) / "Vectorizer.icns"
 ENTRY = Path(SPECPATH) / "entry.py"
 
@@ -88,8 +90,8 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "Vectorizer",
         "CFBundleDisplayName": "Vectorizer",
-        "CFBundleShortVersionString": "0.6.3",
-        "CFBundleVersion": "0.6.3",
+        "CFBundleShortVersionString": VERSION,
+        "CFBundleVersion": VERSION,
         "NSHighResolutionCapable": True,
         "NSRequiresAquaSystemAppearance": False,
         "LSMinimumSystemVersion": "11.0",

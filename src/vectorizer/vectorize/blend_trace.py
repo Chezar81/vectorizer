@@ -62,7 +62,49 @@ _CUTOUT_RING_PASSES = 8
 _CUTOUT_OWN_FLOOR = 0.65
 # Squared OKLab distance under which two cutout inks count as steps of one
 # ramp (≈ 0.06 ΔE: sheen blues, propeller yellows; never ink vs fill).
-_RAMP_TWIN_DIST2 = float(__import__("os").environ.get("TWIN", "0.0036"))
+_RAMP_TWIN_DIST2 = 0.0036
+_EXACT_LABEL_COLOR_LIMIT = 64
+_EXACT_LABEL_WORK_BUDGET = 32_000_000
+
+
+def can_trace_exact_labels(size: tuple[int, int], color_count: int) -> bool:
+    """Keep the per-label contour path bounded for large maps."""
+    width, height = size
+    return (
+        33 <= color_count <= _EXACT_LABEL_COLOR_LIMIT
+        and width * height * color_count <= _EXACT_LABEL_WORK_BUDGET
+    )
+
+
+def exact_label_map(image: Image.Image) -> tuple[tuple[str, ...], np.ndarray] | None:
+    """Build exact RGB labels for a discrete map with 33–64 opaque colors."""
+    rgba_image = image if image.mode == "RGBA" else image.convert("RGBA")
+    color_counts = rgba_image.getcolors(maxcolors=_EXACT_LABEL_COLOR_LIMIT + 1)
+    if color_counts is None:
+        return None
+    colors = sorted({
+        (red << 16) | (green << 8) | blue
+        for _count, (red, green, blue, alpha) in color_counts
+        if alpha >= 8
+    })
+    if not can_trace_exact_labels(rgba_image.size, len(colors)):
+        return None
+
+    rgba = np.asarray(rgba_image, dtype=np.uint8)
+    lookup = np.full(1 << 24, 255, dtype=np.uint8)
+    lookup[colors] = np.arange(len(colors), dtype=np.uint8)
+    labels = np.empty(rgba.shape[:2], dtype=np.int16)
+    for y in range(rgba.shape[0]):
+        row = rgba[y]
+        packed_row = (
+            (row[:, 0].astype(np.uint32) << 16)
+            | (row[:, 1].astype(np.uint32) << 8)
+            | row[:, 2].astype(np.uint32)
+        )
+        labels[y] = lookup[packed_row]
+        labels[y, row[:, 3] < 8] = _EMPTY
+    palette = tuple(f"#{color:06x}" for color in colors)
+    return palette, labels
 
 
 class BlendTracer:
@@ -920,6 +962,7 @@ def _svg_from_labels(
         not settings.remove_background
         and palette
         and not (settings.preserve_transparency and empty_share >= 0.08)
+        and not (not settings.apply_preprocess and empty_share > 0.0)
     ):
         bg_hex = rgb_to_hex(
             (settings.background_r, settings.background_g, settings.background_b)

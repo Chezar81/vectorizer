@@ -21,7 +21,7 @@ from vectorizer.raster.palette import snap_image_to_palette, suggest_palettes
 from vectorizer.raster.preprocess import preprocess_image
 from vectorizer.svg.edit import snap_fills_to_palette
 from vectorizer.vectorize.backend import TraceResult
-from vectorizer.vectorize.blend_trace import BlendTracer
+from vectorizer.vectorize.blend_trace import BlendTracer, exact_label_map
 from vectorizer.vectorize.cel_boundary_trace import CelBoundaryTracer
 from vectorizer.vectorize.gradient_trace import GradientTracer
 from vectorizer.vectorize.vtracer_backend import VTracerBackend
@@ -36,6 +36,7 @@ def trace_prepared(
     *,
     soft_source: Image.Image | None = None,
     content_kind: str | None = None,
+    preserve_input_labels: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> TraceResult:
     """Trace an image and include any hardware fallback warnings in the result."""
@@ -44,7 +45,8 @@ def trace_prepared(
     with collect_acceleration_failures() as failures:
         result = _trace_prepared(
             image, settings, soft_source=soft_source,
-            content_kind=content_kind, on_progress=on_progress,
+            content_kind=content_kind, preserve_input_labels=preserve_input_labels,
+            on_progress=on_progress,
         )
     return replace(result, warnings=result.warnings + tuple(failures))
 
@@ -55,6 +57,7 @@ def _trace_prepared(
     *,
     soft_source: Image.Image | None = None,
     content_kind: str | None = None,
+    preserve_input_labels: bool = False,
     on_progress: ProgressCallback | None = None,
 ) -> TraceResult:
     """Trace `image` with the engine selected by `settings`.
@@ -70,12 +73,39 @@ def _trace_prepared(
     report = on_progress or (lambda _stage, _fraction: None)
     report(STAGE_PREPARE, 0.02)
     validated = settings.validated()
+    if (
+        preserve_input_labels
+        and validated.edge_treatment == EdgeTreatment.BLENDED
+        and validated.mode.value != "none"
+    ):
+        exact = exact_label_map(image)
+        if exact is not None:
+            palette, labels = exact
+            return _with_progress_tail(
+                BlendTracer().trace(
+                    image,
+                    replace(validated, palette=()),
+                    palette,
+                    soft_source=soft_source,
+                    label_override=labels,
+                    on_progress=_scaled_progress(report, 0.05, 0.92),
+                ),
+                report,
+            )
     analysis = None
     auto = None
     if _needs_automatic(validated):
         report(STAGE_ANALYZE, 0.08)
         analysis = _automatic_analysis(image, validated)
         auto = analysis.suggested
+    route_settings = (
+        replace(validated, edge_treatment=auto.edge_treatment) if auto else validated
+    )
+    route_kind = analysis.content_kind.value if analysis is not None else content_kind
+    if _uses_region_tracer(route_settings, route_kind):
+        traced = _trace_regions(image, validated, report)
+        if traced is not None:
+            return traced
     known_kind = _resolve_content_kind(content_kind, analysis)
     treatment = resolve_edge_treatment(image, validated, suggestion=auto)
     report(STAGE_COLORS, 0.18)
@@ -265,6 +295,58 @@ def _trace_prepared(
             replace(result, document=snapped, settings=validated), report
         )
     return _with_progress_tail(replace(result, settings=validated), report)
+
+
+def _uses_region_tracer(settings: TraceSettings, content_kind: str | None) -> bool:
+    """Choose the flat-colour region tracer for compatible automatic artwork.
+
+    PHOTO-classified cel illustrations stay on the established cel/photo
+    engines: JPEG texture and internal shading are not flat regions. Pixel
+    art and segmentation retraces also keep their existing paths.
+    """
+    if settings.workflow.value != "automatic" or not settings.apply_preprocess:
+        return False
+    if settings.mode.value == "none" or content_kind == "pixel_art":
+        return False
+    if settings.edge_treatment.value == "photo" and content_kind not in {
+        "binary_mark",
+        "flat_logo",
+        "line_art",
+    }:
+        return False
+    return settings.colormode.value != "binary" or content_kind is not None
+
+
+def _trace_regions(
+    image: Image.Image, settings: TraceSettings, report: ProgressCallback
+) -> TraceResult | None:
+    """Region-trace flat artwork; None when the image is continuous tone."""
+    from vectorizer.vectorize.region_trace import ContinuousToneError, RegionTracer
+
+    # Automatic has no palette, smoothness, or corner controls: the analyzer's
+    # values for those belong to the manual engines. The tracer finds colours
+    # itself and takes its fit tolerance from the quality level.
+    recipe = replace(
+        settings,
+        palette=(),
+        target_colors=0,
+        smooth_noise=False,
+        contour_smoothness=50,
+        corner_threshold=42,
+        path_precision=2,
+    )
+    working = preprocess_image(image, recipe, preserve_edge_coverage=recipe.preserve_transparency)
+    report(STAGE_COLORS, 0.1)
+    try:
+        result = RegionTracer().trace(
+            working,
+            recipe,
+            content="flat-only",
+            on_progress=_scaled_progress(report, 0.1, 0.92),
+        )
+    except ContinuousToneError:
+        return None
+    return _with_progress_tail(replace(result, settings=settings), report)
 
 
 def resolve_edge_treatment(

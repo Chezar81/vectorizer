@@ -12,6 +12,7 @@ on:
       - "packaging/windows/**"
       - "scripts/build-windows-exe.ps1"
       - "scripts/make-ico.py"
+      - "scripts/smoke-frozen.py"
       - ".github/workflows/build-windows-exe.yml"
       - "src/**"
       - "pyproject.toml"
@@ -50,7 +51,15 @@ jobs:
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\Vectorizer" -DestinationPath $zip -Force
           Get-Item $zip | Format-List FullName, Length
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PACKAGE_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Smoke-test the extracted ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive -LiteralPath $env:PACKAGE_ZIP -DestinationPath dist\smoke
+          .\.venv\Scripts\python.exe scripts\smoke-frozen.py dist\smoke\Vectorizer\Vectorizer.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -76,6 +76,7 @@ class SegmentationHistory:
         snapshot = _encode(map_)
         self._undo.append(snapshot)
         self._bytes += snapshot.nbytes
+        self._bytes -= sum(item.nbytes for item in self._redo)
         self._redo.clear()
         self._trim()
 
@@ -83,7 +84,6 @@ class SegmentationHistory:
         if not self.can_undo:
             return None
         snapshot = self._undo.pop()
-        self._bytes -= snapshot.nbytes
         self._redo.append(snapshot)
         return self.current()
 
@@ -92,7 +92,6 @@ class SegmentationHistory:
             return None
         snapshot = self._redo.pop()
         self._undo.append(snapshot)
-        self._bytes += snapshot.nbytes
         self._trim()
         return self.current()
 

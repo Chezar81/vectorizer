@@ -46,6 +46,19 @@ jobs:
           DST="dist/Vectorizer-${VERSION}-macos-${{ matrix.arch }}.dmg"
           mv "${SRC}" "${DST}"
           ls -lh "${DST}"
+          printf 'PACKAGE_DMG=%s\nVERSION=%s\n' "${DST}" "${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Smoke-test the mounted DMG
+        run: |
+          mountpoint="$(mktemp -d)"
+          hdiutil attach "${PACKAGE_DMG}" -readonly -nobrowse -mountpoint "${mountpoint}"
+          trap 'hdiutil detach "${mountpoint}"; rmdir "${mountpoint}"' EXIT
+          bundle="${mountpoint}/Vectorizer.app"
+          plist="${bundle}/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "${plist}")" = "${VERSION}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "${plist}")" = "${VERSION}"
+          test "$(lipo -archs "${bundle}/Contents/MacOS/Vectorizer")" = "${{ matrix.arch }}"
+          .venv/bin/python scripts/smoke-frozen.py "${bundle}/Contents/MacOS/Vectorizer"
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4

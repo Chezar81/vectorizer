@@ -6,7 +6,7 @@ Bézier spans and `LINE` for straight spans.
 
 | Topic | Behavior |
 | --- | --- |
-| Units | 1 DXF unit = 1 SVG pixel. `$INSUNITS` is 0 (unitless). |
+| Units | Default: 1 DXF unit = 1 SVG pixel, `$INSUNITS` 0. Optional physical size: millimeters, `$INSUNITS` 4. |
 | Y axis | Flipped so positive Y points up (SVG origin is top-left). |
 | Lines mode | Cubic and quadratic Béziers and SVG elliptical arcs are sampled (default 8 segments) into `LWPOLYLINE`. |
 | Spline mode | Cubic spans become degree-3 `SPLINE` (four controls, clamped knots). Straight spans become `LINE`. Arcs are still sampled into `LINE` segments. |
@@ -17,3 +17,11 @@ Bézier spans and `LINE` for straight spans.
 
 For filled CAD artwork, prefer SVG/PDF and convert with a CAD-aware tool if
 needed. Do not treat DXF output as a lossless Illustrator substitute.
+
+## Physical dimensions
+
+The GUI's optional physical-size setting scales the entire document to the
+specified width in millimeters, preserves its aspect ratio, and marks DXF units
+as millimeters. Without this option, existing pixel-based dimensions remain
+unchanged. Existing DXF limitations concerning transforms, fills, and holes
+still apply.

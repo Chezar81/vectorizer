@@ -5,26 +5,28 @@
   </picture>
 </h1>
 
-Independent, offline raster-to-vector desktop application for **Linux**,
-**macOS**, and **Windows**. It imports a bitmap, classifies the content in
-**Automatic** mode (logos, line art, cartoons, gradients, photos, …), traces
-it into editable SVG paths, lets you inspect and correct segmentation, and
-exports SVG / PDF / PNG / DXF (plus optional EPS). No account, telemetry, or
-cloud required.
+Turn raster images into editable vector artwork on **Linux**, **macOS**, and
+**Windows**. Vectorizer runs locally, without an account, telemetry, or a cloud
+service.
+
+- **Automatic tracing** reconstructs flat logos, icons, and line art from image
+  colors and subpixel edges. Gradients and photos use separate tracing methods.
+- **Inspect and correct** the trace with a side-by-side comparison, editable
+  segmentation, and a result check that highlights deviations.
+- **Prepare artwork for output** with millimeter sizing, cut contours, and
+  color separations. Export SVG, PDF, PNG, or DXF (EPS with Inkscape), or
+  process a folder in batch.
 
 **Author:** Christoph Rupprich.
 
-Current milestone: **4** — batch processing, optional EPS, native DXF, user packaging.
-
 ## Download
 
-Pre-built installers are on the
-[**GitHub Releases**](https://github.com/Chezar81/vectorizer/releases/latest)
-page (currently [v0.6.3](https://github.com/Chezar81/vectorizer/releases/tag/v0.6.3)):
+Get the latest installers and release notes from
+[**GitHub Releases**](https://github.com/Chezar81/vectorizer/releases/latest):
 
 | Platform | File | How to install |
 | --- | --- | --- |
-| **macOS** (Apple Silicon) | `Vectorizer-*-macos-arm64.dmg` | Open the DMG and drag **Vectorizer** into Applications. First launch of an unsigned build: right-click → **Open**. |
+| **macOS** (Apple Silicon) | `Vectorizer-*-macos-arm64.dmg` | Open the DMG and drag **Vectorizer** into Applications. If Gatekeeper blocks the first launch, see [macOS installation notes](docs/PACKAGING.md#macos-dmg). |
 | **Windows** (x64) | `Vectorizer-*-windows-x64.zip` | Unzip and run **`Vectorizer.exe`**. Windows may warn about an unrecognized app (unsigned build). |
 | **Linux** (amd64) | `vectorizer_*_amd64.deb` | `sudo apt install ./vectorizer_*_amd64.deb` — remove later with `sudo apt remove vectorizer`. |
 
@@ -95,6 +97,26 @@ python -m vectorizer --batch path/to/images --outdir path/to/out --formats svg,p
 3. Export SVG / PDF / PNG / DXF; EPS if Inkscape is installed.
 4. **File → Batch process…** for folders (shared settings, collision policy, summary).
 
+The SVG, PDF, and DXF export dialogs optionally set a physical output size in
+millimeters, with width and height linked. Without this option the existing
+format-specific default dimensions are preserved. PNG remains pixel-based.
+PDF page dimensions are rounded by Qt to whole points (approximately 0.35 mm).
+
+**Tools → Check result…** (Ctrl+K) shows a heatmap of areas where the vector
+result visibly differs from the original, together with hints about speckles,
+open or duplicate outlines, a full-canvas background shape, and complexity.
+
+**Tools → Add cut contour…** draws one outer outline per motif part at a
+chosen distance (in image pixels) for cutting plotters and stickers. Holes are
+ignored; parts closer than twice the distance merge. The canvas grows when the
+contour extends past the image. The contour is exported with SVG, PDF, and DXF
+and can be removed again.
+
+**File → Export colors separately…** writes one SVG, PDF, or DXF file per fill
+color (plus the cut contour), all on the same canvas so they stay in register.
+With *Stacked layers*, lower colors continue under upper ones; trace with
+*Cutout mosaic* for separations without overlap.
+
 ## Optional system tools
 
 | Tool | Purpose |
@@ -133,6 +155,9 @@ are not implemented; these systems use the CPU.
 source .venv/bin/activate
 QT_QPA_PLATFORM=offscreen python -m pytest
 ```
+
+Tests that use images from the local `test_pictures` corpus are skipped when
+those images are not present in the checkout.
 
 ## Packaging (developers)
 

@@ -36,6 +36,32 @@ def srgb_u8_to_oklab(rgb: np.ndarray) -> np.ndarray:
     return np.stack((L, A, B), axis=-1).astype(np.float32)
 
 
+def srgb_u8_to_lab(rgb: np.ndarray) -> np.ndarray:
+    """sRGB (..., 3) to CIELAB / 100 (D65), so a just-visible step is ~0.02.
+
+    CIELAB is linear near black. OKLab's cube root is not, and stretches the
+    difference between two near-black inks until each looks like a colour of
+    its own.
+    """
+    value = np.asarray(rgb, dtype=np.float32) / 255.0
+    linear = np.where(value <= 0.04045, value / 12.92, ((value + 0.055) / 1.055) ** 2.4)
+    x = (0.4124564 * linear[..., 0] + 0.3575761 * linear[..., 1] + 0.1804375 * linear[..., 2]) / 0.95047
+    y = 0.2126729 * linear[..., 0] + 0.7151522 * linear[..., 1] + 0.0721750 * linear[..., 2]
+    z = (0.0193339 * linear[..., 0] + 0.1191920 * linear[..., 1] + 0.9503041 * linear[..., 2]) / 1.08883
+
+    def curve(t: np.ndarray) -> np.ndarray:
+        return np.where(t > 0.008856, np.cbrt(np.maximum(t, 0.0)), 7.787 * t + 16.0 / 116.0)
+
+    fx, fy, fz = curve(x), curve(y), curve(z)
+    light = 1.16 * fy - 0.16
+    # Hue differences between very dark colours are barely visible; without
+    # this, chroma bleeding into a black outline reads as several inks.
+    chroma = np.minimum(1.0, 0.35 + 1.6 * np.maximum(light, 0.0))
+    return np.stack(
+        (light, 5.0 * (fx - fy) * chroma, 2.0 * (fy - fz) * chroma), axis=-1
+    ).astype(np.float32)
+
+
 def nearest_oklab(
     pixels: np.ndarray,
     palette: np.ndarray,

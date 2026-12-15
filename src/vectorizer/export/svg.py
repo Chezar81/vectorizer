@@ -11,6 +11,7 @@ from pathlib import Path
 from vectorizer.domain.document import VectorDocument
 from vectorizer.domain.settings import HierarchyMode, SvgPaintStyle, TraceSettings
 from vectorizer.errors import ExportError
+from vectorizer.export.size import svg_with_physical_size
 from vectorizer.svg.edit import apply_paint_style
 
 _DRAWABLE = {"path", "circle", "rect", "ellipse", "polygon", "polyline"}
@@ -49,14 +50,7 @@ def document_has_transparent_paint(document: VectorDocument) -> bool:
 
 
 def group_svg_by_fill(svg_text: str) -> str:
-    """Wrap same-fill shapes in one `<g>` per color.
-
-    In-memory groups from `svg.parse` are already keyed by fill, but blend and
-    VTracer SVG is often a flat list of paths. Group order follows the first
-    time each fill appears, and paths keep their relative order inside the
-    group. Shapes that sit under a transformed `<g>` are left alone so a
-    regroup does not drop that transform.
-    """
+    """Group consecutive same-fill shapes without changing SVG paint order."""
     if not svg_text or not svg_text.strip():
         return svg_text
     try:
@@ -66,61 +60,39 @@ def group_svg_by_fill(svg_text: str) -> str:
     namespace = None
     if root.tag.startswith("{") and "}" in root.tag:
         namespace = root.tag[1:].split("}", 1)[0]
-    parent_of: dict[ET.Element, ET.Element] = {}
-    for parent in root.iter():
-        for child in list(parent):
-            parent_of[child] = parent
-
-    def _transformed_ancestor(element: ET.Element) -> bool:
-        current = parent_of.get(element)
-        while current is not None and current is not root:
-            if _local(current.tag) == "g" and (current.get("transform") or "").strip():
-                return True
-            current = parent_of.get(current)
-        return False
-
-    drawables: list[ET.Element] = []
-    for parent in list(root.iter()):
-        for child in list(parent):
-            if _local(child.tag) not in _DRAWABLE:
-                continue
-            if _transformed_ancestor(child):
-                return svg_text
-            drawables.append(child)
-    if not drawables:
+    children = list(root)
+    if not any(_local(child.tag) in _DRAWABLE for child in children):
         return svg_text
-    for element in drawables:
-        parent = parent_of.get(element)
-        if parent is not None:
-            parent.remove(element)
-    removed = True
-    while removed:
-        removed = False
-        for parent in list(root.iter()):
-            for child in list(parent):
-                if _local(child.tag) == "g" and len(child) == 0:
-                    parent.remove(child)
-                    removed = True
-    buckets: dict[str, list[ET.Element]] = {}
-    order: list[str] = []
-    for element in drawables:
+    if any(_local(element.tag) == "style" for element in root.iter()):
+        return svg_text
+    existing_ids = {element.get("id") for element in root.iter()}
+    root[:] = []
+    current: ET.Element | None = None
+    current_key: str | None = None
+    group_index = 0
+    for element in children:
+        if _local(element.tag) not in _DRAWABLE:
+            root.append(element)
+            current = None
+            current_key = None
+            continue
         fill = (element.get("fill") or "").strip()
         key = fill.lower() if fill else "(unfilled)"
-        if key not in buckets:
-            buckets[key] = []
-            order.append(key)
-        buckets[key].append(element)
+        if current is None or key != current_key:
+            group_index += 1
+            current = ET.SubElement(root, _ns_tag("g", namespace))
+            safe = "".join(ch if ch.isalnum() else "-" for ch in key).strip("-") or "none"
+            group_id = f"fill-{safe[:48]}-{group_index}"
+            while group_id in existing_ids:
+                group_id += "-"
+            existing_ids.add(group_id)
+            current.set("id", group_id)
+            if key.startswith("#"):
+                current.set("fill", key)
+            current_key = key
+        current.append(element)
     if namespace:
         ET.register_namespace("", namespace)
-    for key in order:
-        group = ET.Element(_ns_tag("g", namespace))
-        safe = "".join(ch if ch.isalnum() else "-" for ch in key).strip("-") or "none"
-        group.set("id", f"fill-{safe[:48]}")
-        if key.startswith("#"):
-            group.set("fill", key)
-        for element in buckets[key]:
-            group.append(element)
-        root.append(group)
     svg = ET.tostring(root, encoding="unicode")
     if not svg.lstrip().startswith("<?xml"):
         svg = '<?xml version="1.0" encoding="UTF-8"?>\n' + svg
@@ -135,6 +107,7 @@ def export_svg(
     gap_filler_width: float = 2.0,
     gap_filler_non_scaling: bool = True,
     settings: TraceSettings | None = None,
+    width_mm: float | None = None,
 ) -> Path:
     path = Path(destination)
     if path.exists() and path.is_dir():
@@ -159,6 +132,8 @@ def export_svg(
     ).raw_svg
     if not svg.strip():
         raise ExportError("There is no vector document to export.")
+    if width_mm is not None:
+        svg = svg_with_physical_size(replace(working, raw_svg=svg), width_mm)
     payload = svg.encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".vectorizer-", suffix=".svg", dir=str(path.parent))

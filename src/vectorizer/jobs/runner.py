@@ -86,6 +86,7 @@ class TraceJobRunner(QObject):
         *,
         soft_source: Image.Image | None = None,
         content_kind: str | None = None,
+        preserve_input_labels: bool = False,
     ) -> JobHandle:
         if self.busy:
             raise TraceError("A tracing job is already running.")
@@ -109,10 +110,13 @@ class TraceJobRunner(QObject):
                 soft_path, format="PNG", compress_level=1, optimize=False
             )
         settings_path.write_text(json.dumps(settings.to_json()), encoding="utf-8")
-        if content_kind:
+        if content_kind or preserve_input_labels:
             meta_path = workdir / "meta.json"
             meta_path.write_text(
-                json.dumps({"content_kind": str(content_kind)}),
+                json.dumps({
+                    "content_kind": str(content_kind) if content_kind else None,
+                    "preserve_input_labels": preserve_input_labels,
+                }),
                 encoding="utf-8",
             )
 
@@ -265,12 +269,17 @@ def run_trace_sync(
     *,
     soft_source: Image.Image | None = None,
     content_kind: str | None = None,
+    preserve_input_labels: bool = False,
 ) -> TraceResult:
     """In-process tracing for CLI and tests. Does not touch Qt."""
     from vectorizer.vectorize.dispatch import trace_prepared
 
     return trace_prepared(
-        image, settings, soft_source=soft_source, content_kind=content_kind
+        image,
+        settings,
+        soft_source=soft_source,
+        content_kind=content_kind,
+        preserve_input_labels=preserve_input_labels,
     )
 
 

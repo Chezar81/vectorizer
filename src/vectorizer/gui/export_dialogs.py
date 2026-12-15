@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFormLayout,
     QLabel,
     QVBoxLayout,
@@ -22,12 +23,69 @@ from vectorizer.domain.settings import (
     SvgPaintStyle,
     TraceSettings,
 )
+from vectorizer.domain.document import VectorDocument
+from vectorizer.export.size import physical_size
 from vectorizer.gui.i18n import t
 from vectorizer.gui.slider_spin import DoubleSliderSpin
 
 
+class PhysicalSizeWidget(QWidget):
+    def __init__(self, document: VectorDocument, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.enabled = QCheckBox(t("Set physical size"))
+        self.width_spin = QDoubleSpinBox()
+        self.height_spin = QDoubleSpinBox()
+        for spin in (self.width_spin, self.height_spin):
+            spin.setRange(0.001, 1000000.0)
+            spin.setDecimals(3)
+            spin.setSuffix(" mm")
+            spin.setEnabled(False)
+        width, height = physical_size(document, 1.0)
+        self._ratio = height / width
+        initial_width = (document.view_box[2] if document.view_box else document.width) * 25.4 / 96.0
+        self.width_spin.setValue(initial_width)
+        self.height_spin.setValue(initial_width * self._ratio)
+        self.enabled.toggled.connect(self.width_spin.setEnabled)
+        self.enabled.toggled.connect(self.height_spin.setEnabled)
+        self.width_spin.valueChanged.connect(self._width_changed)
+        self.height_spin.valueChanged.connect(self._height_changed)
+        layout = QFormLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addRow(self.enabled)
+        layout.addRow(t("Width"), self.width_spin)
+        layout.addRow(t("Height"), self.height_spin)
+
+    def _width_changed(self, value: float) -> None:
+        self.height_spin.blockSignals(True)
+        self.height_spin.setValue(value * self._ratio)
+        self.height_spin.blockSignals(False)
+
+    def _height_changed(self, value: float) -> None:
+        self.width_spin.blockSignals(True)
+        self.width_spin.setValue(value / self._ratio)
+        self.width_spin.blockSignals(False)
+
+    def width_mm(self) -> float | None:
+        return self.width_spin.value() if self.enabled.isChecked() else None
+
+
+class PhysicalSizeDialog(QDialog):
+    def __init__(self, parent: QWidget | None, document: VectorDocument) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("Export PDF"))
+        self.size_options = PhysicalSizeWidget(document)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.size_options)
+        layout.addWidget(buttons)
+
+
 class SvgExportDialog(QDialog):
-    def __init__(self, parent: QWidget | None, settings: TraceSettings) -> None:
+    def __init__(self, parent: QWidget | None, settings: TraceSettings, document: VectorDocument | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(t("Export SVG"))
         self.svg_style = QComboBox()
@@ -55,6 +113,9 @@ class SvgExportDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        self.size_options = PhysicalSizeWidget(document) if document is not None else None
+        if self.size_options is not None:
+            layout.addWidget(self.size_options)
         layout.addWidget(buttons)
 
         self.svg_style.currentIndexChanged.connect(self._sync_gap_rows)
@@ -117,7 +178,7 @@ class SvgExportDialog(QDialog):
 
 
 class DxfExportDialog(QDialog):
-    def __init__(self, parent: QWidget | None, settings: TraceSettings) -> None:
+    def __init__(self, parent: QWidget | None, settings: TraceSettings, document: VectorDocument | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle(t("Export DXF"))
         self.dxf_mode = QComboBox()
@@ -134,6 +195,9 @@ class DxfExportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout = QVBoxLayout(self)
         layout.addLayout(form)
+        self.size_options = PhysicalSizeWidget(document) if document is not None else None
+        if self.size_options is not None:
+            layout.addWidget(self.size_options)
         layout.addWidget(buttons)
         self.dxf_mode.currentIndexChanged.connect(self._sync_density)
         self._retranslate()

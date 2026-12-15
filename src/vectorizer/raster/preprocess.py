@@ -7,7 +7,9 @@ from PIL import Image, ImageFilter
 from vectorizer.domain.settings import TraceSettings
 
 
-def preprocess_image(image: Image.Image, settings: TraceSettings) -> Image.Image:
+def preprocess_image(
+    image: Image.Image, settings: TraceSettings, *, preserve_edge_coverage: bool = False
+) -> Image.Image:
     """Return a working RGBA image for tracing.
 
     Original `image` is left unchanged. Operations (in order):
@@ -21,7 +23,7 @@ def preprocess_image(image: Image.Image, settings: TraceSettings) -> Image.Image
     """
     settings = settings.validated()
     working = image.convert("RGBA").copy()
-    working = scrub_chroma_key_alpha(working)
+    working = scrub_chroma_key_alpha(working, preserve_edge_coverage=preserve_edge_coverage)
     working = solidify_black_matte(working)
 
     if not settings.preserve_transparency:
@@ -746,13 +748,17 @@ def _inpaint_masked(
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def scrub_chroma_key_alpha(image: Image.Image) -> Image.Image:
+def scrub_chroma_key_alpha(
+    image: Image.Image, *, preserve_edge_coverage: bool = False
+) -> Image.Image:
     """Force chroma-key / junk fringe pixels to fully transparent.
 
     Exports often store the area outside a badge as magenta (#ff00ff) with
     alpha 1–16. Palette quantization then treats that as a real fill, so
     VTracer paints a neon-pink rectangle behind the crest. Clear those pixels
     (and any near-invisible alpha) before analysis and tracing.
+
+    Coverage-based tracers skip the legacy snapping of the remaining fringe.
     """
     import numpy as np
 
@@ -772,6 +778,8 @@ def scrub_chroma_key_alpha(image: Image.Image) -> Image.Image:
     if np.any(kill):
         out[kill, 3] = 0
         out[magenta, :3] = 255
+    if preserve_edge_coverage:
+        return Image.fromarray(out, mode="RGBA") if kill.any() else image.convert("RGBA")
     # Soft cutout fringe (alpha 16–96): mid-greys along the silhouette become
     # pale soft-iso labels and show as white slivers outside the black outline.
     # Clear low coverage; promote denser fringe to fully opaque so labels snap

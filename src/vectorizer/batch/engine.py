@@ -179,6 +179,8 @@ def resolve_output_path(
     if collision == CollisionPolicy.SKIP:
         return None
     if collision == CollisionPolicy.OVERWRITE:
+        if base.resolve() == source.resolve():
+            raise ExportError(f"Refusing to overwrite the input image: {source}")
         return base
     # rename
     index = 1
@@ -206,6 +208,13 @@ def run_batch(
             "Install Inkscape or remove EPS from the batch formats."
         )
 
+    protected_inputs = {source.resolve() for source in job.inputs}
+    if summary_path is None:
+        summary_path = job.output_dir / "batch_summary.json"
+    for path in (summary_path, summary_path.with_suffix(".md")):
+        if path.resolve() in protected_inputs:
+            raise ExportError(f"Refusing to overwrite an input image: {path}")
+
     job.output_dir.mkdir(parents=True, exist_ok=True)
     started = time.time()
     results: list[BatchResult] = []
@@ -219,7 +228,7 @@ def run_batch(
             if on_progress:
                 on_progress(index + 1, total, results[-1])
             break
-        result = _process_one(source, job)
+        result = _process_one(source, job, protected_inputs)
         results.append(result)
         if on_progress:
             on_progress(index + 1, total, result)
@@ -240,15 +249,18 @@ def run_batch(
         },
         results=results,
     )
-    if summary_path is None:
-        summary_path = job.output_dir / "batch_summary.json"
     summary.write(summary_path)
     return summary
 
 
-def _process_one(source: Path, job: BatchJob) -> BatchResult:
+def _process_one(source: Path, job: BatchJob, protected_inputs: set[Path]) -> BatchResult:
     t0 = time.time()
     try:
+        if job.collision == CollisionPolicy.OVERWRITE:
+            for fmt in job.formats:
+                dest = resolve_output_path(job.output_dir, source, f".{fmt.value}", job.collision)
+                if dest is not None and dest.resolve() in protected_inputs:
+                    raise ExportError(f"Refusing to overwrite an input image: {dest}")
         side = int(job.max_side or job.settings.max_side or 0)
         loaded = load_image(source, max_side=side, shrink=side > 0)
         traced = run_trace_sync(loaded.image, job.settings)
@@ -259,6 +271,8 @@ def _process_one(source: Path, job: BatchJob) -> BatchResult:
             dest = resolve_output_path(job.output_dir, source, suffix, job.collision)
             if dest is None:
                 continue
+            if dest.resolve() in protected_inputs:
+                raise ExportError(f"Refusing to overwrite an input image: {dest}")
             skipped_all = False
             if fmt == ExportFormat.SVG:
                 export_svg(traced.document, dest, settings=job.settings)

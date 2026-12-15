@@ -90,4 +90,4 @@ echo "Built:"
 ls -lh "${DIST}/${DMG_NAME}" "${APP_BUNDLE}"
 echo
 echo "Install: open the DMG and drag Vectorizer into Applications."
-echo "Unsigned builds: right-click the app → Open the first time (Gatekeeper)."
+echo "If Gatekeeper blocks the first launch, see docs/PACKAGING.md."

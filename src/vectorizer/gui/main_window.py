@@ -51,10 +51,13 @@ from PySide6.QtWidgets import (
 )
 
 from vectorizer import __version__
+from vectorizer.domain.document import VectorDocument
 from vectorizer.domain.settings import (
     AutomaticQuality,
+    ColorMode,
     DxfCurveMode,
     EdgeTreatment,
+    HierarchyMode,
     TraceSettings,
     WorkflowMode,
 )
@@ -74,7 +77,12 @@ from vectorizer.export.svg import document_has_transparent_paint, export_svg
 from vectorizer.gui.batch_dialog import BatchDialog
 from vectorizer.gui.canvas import ImageCanvas, first_drop_path
 from vectorizer.gui.compare_view import CompareHost
-from vectorizer.gui.export_dialogs import DxfExportDialog, EpsExportDialog, SvgExportDialog
+from vectorizer.gui.export_dialogs import (
+    DxfExportDialog,
+    EpsExportDialog,
+    PhysicalSizeDialog,
+    SvgExportDialog,
+)
 from vectorizer.gui.i18n import (
     SUPPORTED_LANGUAGES,
     current_language,
@@ -93,6 +101,11 @@ from vectorizer.gui.preferences import (
     update_preferences,
 )
 from vectorizer.gui.preferences_dialog import PreferencesDialog
+from vectorizer.gui.production_dialogs import (
+    ColorSeparationDialog,
+    CutContourDialog,
+    QualityReportDialog,
+)
 from vectorizer.gui.qtutil import pil_to_qpixmap, qimage_to_png_bytes
 from vectorizer.gui.seg_editor import SegmentationEditor
 from vectorizer.gui.session_history import SessionHistory, SessionSnapshot
@@ -112,9 +125,21 @@ from vectorizer.raster.palette import PaletteSuggestions, snap_image_to_palette,
 from vectorizer.resources import icon_path
 from vectorizer.segmentation.build import build_segmentation
 from vectorizer.segmentation.map import SegmentationMap
+from vectorizer.svg.check import check_result
+from vectorizer.svg.cutline import (
+    add_cut_contour,
+    canvas_svg,
+    has_cut_contour,
+    strip_cut_contour,
+)
 from vectorizer.svg.edit import delete_shape_at, remove_background_shapes
 from vectorizer.svg.parse import parse_svg_document
 from vectorizer.svg.recolor import recolor_document
+from vectorizer.svg.separate import (
+    color_layers,
+    export_color_separations,
+    separation_paths,
+)
 from vectorizer.vectorize.backend import TraceResult
 
 MAX_RECENT = 10
@@ -163,6 +188,7 @@ class MainWindow(QMainWindow):
         self._result: TraceResult | None = None
         self._current_token: int | None = None
         self._retrace_from_segmentation = False
+        self._retrace_many_colors = False
         self._project_path: Path | None = None
         self._original_pixmap: QPixmap | None = None
         self._picking_background = False
@@ -283,7 +309,7 @@ class MainWindow(QMainWindow):
         self.panel.settings_changed.connect(self._on_sidebar_settings_changed)
         self.original_canvas.pixel_clicked.connect(self._on_original_pixel_clicked)
         self.original_canvas.region_sampled.connect(self._on_original_region_sampled)
-        self.vector_canvas.pixel_clicked.connect(self._on_vector_pixel_clicked)
+        self.vector_canvas.pixel_clicked.connect(self._on_full_vector_pixel_clicked)
         self.side_by_side.right.pixel_clicked.connect(self._on_vector_pixel_clicked)
         self.seg_editor.retrace_requested.connect(self.retrace_segmentation)
         self.seg_editor.rebuild_btn.clicked.connect(self.rebuild_segmentation)
@@ -350,6 +376,9 @@ class MainWindow(QMainWindow):
         if not inkscape_available():
             self.export_eps_act.setEnabled(False)
         self._file_menu.addAction(self.export_eps_act)
+        self.export_separations_act = QAction(self)
+        self.export_separations_act.triggered.connect(self.export_separations_dialog)
+        self._file_menu.addAction(self.export_separations_act)
         self._file_menu.addSeparator()
 
         self.batch_act = QAction(self)
@@ -433,6 +462,19 @@ class MainWindow(QMainWindow):
         self.cancel_act.triggered.connect(self._cancel_current)
         self._run_menu.addAction(self.cancel_act)
 
+        self._tools_menu = self.menuBar().addMenu("")
+        self.check_result_act = QAction(self)
+        self.check_result_act.setShortcut(QKeySequence("Ctrl+K"))
+        self.check_result_act.triggered.connect(self.check_result_dialog)
+        self._tools_menu.addAction(self.check_result_act)
+        self._tools_menu.addSeparator()
+        self.cut_contour_act = QAction(self)
+        self.cut_contour_act.triggered.connect(self.cut_contour_dialog)
+        self._tools_menu.addAction(self.cut_contour_act)
+        self.remove_cut_contour_act = QAction(self)
+        self.remove_cut_contour_act.triggered.connect(self._remove_cut_contour)
+        self._tools_menu.addAction(self.remove_cut_contour_act)
+
         self._settings_menu = self.menuBar().addMenu("")
         self.language_menu = self._settings_menu.addMenu("")
         self._lang_actions: dict[str, QAction] = {}
@@ -490,6 +532,10 @@ class MainWindow(QMainWindow):
         self.export_png_act.setText(t("Export P&NG preview…"))
         self.export_dxf_act.setText(t("Export D&XF…"))
         self.export_eps_act.setText(t("Export EP&S…"))
+        self.export_separations_act.setText(t("Export colors se&parately…"))
+        self.export_separations_act.setToolTip(
+            t("Write one SVG, PDF, or DXF file per color, all on the same canvas.")
+        )
         self._update_eps_availability()
         self.batch_act.setText(t("&Batch process…"))
         self.quit_act.setText(t("&Quit"))
@@ -536,6 +582,17 @@ class MainWindow(QMainWindow):
         self.retrace_act.setText(t("&Retrace segmentation"))
         self.rebuild_act.setText(t("Rebuild &segmentation"))
         self.cancel_act.setText(t("&Cancel"))
+
+        self._tools_menu.setTitle(t("&Tools"))
+        self.check_result_act.setText(t("&Check result…"))
+        self.check_result_act.setToolTip(
+            t("Highlight where the result differs from the original and list possible problems.")
+        )
+        self.cut_contour_act.setText(t("Add c&ut contour…"))
+        self.cut_contour_act.setToolTip(
+            t("Add an outline at a distance around the artwork for cutting plotters.")
+        )
+        self.remove_cut_contour_act.setText(t("&Remove cut contour"))
 
         self._settings_menu.setTitle(t("&Settings"))
         self.language_menu.setTitle(t("&Language"))
@@ -896,6 +953,12 @@ class MainWindow(QMainWindow):
         ):
             action.setEnabled(has_result)
         self.export_eps_act.setEnabled(has_result and inkscape_available())
+        self.export_separations_act.setEnabled(has_result)
+        self.check_result_act.setEnabled(has_result and has_image and not busy)
+        self.cut_contour_act.setEnabled(has_result and not busy)
+        self.remove_cut_contour_act.setEnabled(
+            self._result is not None and not busy and has_cut_contour(self._result.document)
+        )
         self.delete_shape_act.setEnabled(has_result)
         self.remove_bg_shape_act.setEnabled(has_result)
         self.compare_palette_act.setEnabled(has_image and not busy)
@@ -1469,30 +1532,62 @@ class MainWindow(QMainWindow):
         if self.runner.busy:
             return
         try:
+            from vectorizer.vectorize.blend_trace import can_trace_exact_labels
+
             settings = replace(
                 self.panel.settings(),
                 apply_preprocess=False,
                 remove_background=False,
+                preserve_transparency=True,
+                colormode=ColorMode.COLOR,
+                target_colors=0,
+                filter_speckle=0,
+                color_precision=8,
+                palette_remaps=(),
+                cluster_similar_colors=False,
             )
-            # Keep the edited hard palette so Automatic mode does not re-guess.
-            palette = tuple(seg.opaque_palette(max_colors=32))
-            if palette and not settings.palette:
-                settings = replace(settings, palette=palette)
-            # Retrace should stay on the blend path when a soft sidecar exists.
-            if seg.soft_source is not None and settings.edge_treatment.value == "auto":
-                from vectorizer.domain.settings import EdgeTreatment
-
-                settings = replace(settings, edge_treatment=EdgeTreatment.BLENDED)
+            colors = seg.image.getcolors(maxcolors=65)
+            opaque_colors = {
+                (pixel[0], pixel[1], pixel[2])
+                for _count, pixel in colors or ()
+                if pixel[3] >= 8
+            }
+            exact_label_trace = (
+                can_trace_exact_labels(seg.image.size, len(opaque_colors))
+                and settings.edge_treatment != EdgeTreatment.HARD
+                and settings.mode.value != "none"
+            )
+            palette = (
+                tuple(seg.opaque_palette(max_colors=32))
+                if colors is not None and len(opaque_colors) <= 32
+                else ()
+            )
+            # The edited map, not the original palette or photo quantizer, owns
+            # the input colors. Mid-sized maps retain exact labels in BlendTracer.
+            if exact_label_trace:
+                settings = replace(settings, palette=(), edge_treatment=EdgeTreatment.BLENDED)
+            elif (
+                palette
+                and settings.edge_treatment != EdgeTreatment.HARD
+                and settings.mode.value != "none"
+            ):
+                settings = replace(settings, palette=palette, edge_treatment=EdgeTreatment.BLENDED)
+            else:
+                settings = replace(settings, palette=(), edge_treatment=EdgeTreatment.HARD)
         except ValueError as exc:
             self._error(str(exc))
             return
         self._retrace_from_segmentation = True
+        self._retrace_many_colors = colors is None or (
+            len(opaque_colors) > 32 and not exact_label_trace
+        )
         try:
             handle = self.runner.start(
                 seg.image,
                 settings,
-                soft_source=seg.soft_source or self._loaded.image,
+                soft_source=seg.soft_source,
                 content_kind=self._last_content_kind,
+                preserve_input_labels=exact_label_trace,
             )
         except TraceError as exc:
             self._error(str(exc))
@@ -1508,7 +1603,11 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self._error(str(exc))
             return
-        options = SvgExportDialog(self, settings)
+        try:
+            options = SvgExportDialog(self, settings, self._result.document)
+        except ExportError as exc:
+            self._error(str(exc))
+            return
         if options.exec() != QDialog.DialogCode.Accepted:
             return
         settings = options.applied(settings)
@@ -1517,7 +1616,10 @@ class MainWindow(QMainWindow):
         if dest is None:
             return
         try:
-            export_svg(self._result.document, dest, settings=settings)
+            export_svg(
+                self._result.document, dest, settings=settings,
+                width_mm=options.size_options.width_mm() if options.size_options else None,
+            )
         except ExportError as exc:
             self._error(str(exc))
             return
@@ -1527,11 +1629,20 @@ class MainWindow(QMainWindow):
     def export_pdf_dialog(self) -> None:
         if not self._confirm_lossy_alpha_export("PDF"):
             return
+        if self._result is None:
+            return
+        try:
+            options = PhysicalSizeDialog(self, self._result.document)
+        except ExportError as exc:
+            self._error(str(exc))
+            return
+        if options.exec() != QDialog.DialogCode.Accepted:
+            return
         dest = self._ask_export_path(t("Export PDF"), f"{t('PDF')} (*.pdf)", ".pdf")
         if dest is None or self._result is None:
             return
         try:
-            export_pdf(self._result.document, dest)
+            export_pdf(self._result.document, dest, width_mm=options.size_options.width_mm())
         except ExportError as exc:
             self._error(str(exc))
             return
@@ -1593,7 +1704,11 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self._error(str(exc))
             return
-        options = DxfExportDialog(self, settings)
+        try:
+            options = DxfExportDialog(self, settings, self._result.document)
+        except ExportError as exc:
+            self._error(str(exc))
+            return
         if options.exec() != QDialog.DialogCode.Accepted:
             return
         settings = options.applied(settings)
@@ -1608,6 +1723,7 @@ class MainWindow(QMainWindow):
                 dest,
                 curve_mode=curve_mode,
                 line_density=settings.dxf_line_density,
+                width_mm=options.size_options.width_mm() if options.size_options else None,
             )
         except ExportError as exc:
             self._error(str(exc))
@@ -1811,6 +1927,137 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(t("Background-colored shapes removed."), 3000)
 
+    def _replace_document(self, document: VectorDocument, history_label: str) -> None:
+        assert self._result is not None
+        updated = TraceResult(
+            document=document,
+            elapsed_seconds=self._result.elapsed_seconds,
+            settings=self._result.settings,
+            backend_name=self._result.backend_name,
+            warnings=self._result.warnings,
+        )
+        self._apply_result(updated, rebuild_segmentation=False, history_label=history_label)
+
+    def _on_full_vector_pixel_clicked(self, x: int, y: int) -> None:
+        """Map scene pixels of the (possibly enlarged) vector tab to document units."""
+        if self._result is None:
+            return
+        document = self._result.document
+        if document.view_box is None or not document.width or not document.height:
+            self._on_vector_pixel_clicked(x, y)
+            return
+        vx, vy, vw, vh = document.view_box
+        doc_x = vx + (x + 0.5) * vw / document.width
+        doc_y = vy + (y + 0.5) * vh / document.height
+        self._on_vector_pixel_clicked(int(doc_x), int(doc_y))
+
+    def check_result_dialog(self) -> None:
+        if self._result is None or self._loaded is None:
+            self._error(t("Vectorize an image before checking the result."))
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            report = check_result(self._result.document, self._loaded.image)
+        except VectorizerError as exc:
+            QApplication.restoreOverrideCursor()
+            self._error(str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        QualityReportDialog(self, report).exec()
+
+    def cut_contour_dialog(self) -> None:
+        if self._result is None:
+            self._error(t("Vectorize an image before adding a cut contour."))
+            return
+        dialog = CutContourDialog(self, strip_cut_contour(self._result.document))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        offset, color = dialog.values()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            document = add_cut_contour(self._result.document, offset, color=color)
+        except (VectorizerError, ValueError) as exc:
+            QApplication.restoreOverrideCursor()
+            self._error(str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        if document is None:
+            self._error(t("The result has no visible shapes to outline."))
+            return
+        self._replace_document(document, "Cut contour")
+        self.preview_tabs.setCurrentWidget(self.vector_canvas)
+        self.statusBar().showMessage(t("Cut contour added."), 3000)
+
+    def _remove_cut_contour(self) -> None:
+        if self._result is None or not has_cut_contour(self._result.document):
+            return
+        try:
+            document = strip_cut_contour(self._result.document)
+        except VectorizerError as exc:
+            self._error(str(exc))
+            return
+        self._replace_document(document, "Remove cut contour")
+        self.statusBar().showMessage(t("Cut contour removed."), 3000)
+
+    def export_separations_dialog(self) -> None:
+        if self._result is None:
+            self._error(t("Vectorize an image before exporting."))
+            return
+        document = self._result.document
+        try:
+            layers = color_layers(document)
+            settings = self.panel.settings()
+            dialog = ColorSeparationDialog(
+                self,
+                document,
+                layers,
+                stacked=settings.hierarchical == HierarchyMode.STACKED,
+            )
+        except (VectorizerError, ValueError) as exc:
+            self._error(str(exc))
+            return
+        if not layers:
+            self._error(t("The result has no colors to export."))
+            return
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        keys = dialog.selected_keys()
+        fmt = dialog.selected_format()
+        directory = QFileDialog.getExistingDirectory(
+            self, t("Export colors separately"), str(self._export_dir)
+        )
+        if not directory:
+            return
+        source = self._loaded.source_path if self._loaded is not None else None
+        stem = source.stem if source is not None else "vectorizer"
+        targets = separation_paths(directory, stem, keys, fmt)
+        existing = [path for path in targets if path.exists()]
+        if existing:
+            answer = QMessageBox.question(
+                self,
+                t("Export colors separately"),
+                tf("{count} file(s) already exist. Overwrite them?", count=len(existing)),
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            written = export_color_separations(
+                document,
+                keys,
+                directory,
+                stem,
+                fmt,
+                width_mm=dialog.size_options.width_mm(),
+                dxf_curve_mode=settings.dxf_curve_mode,
+            )
+        except VectorizerError as exc:
+            self._error(str(exc))
+            return
+        self._remember_export_dir(written[0])
+        self.statusBar().showMessage(
+            tf("Saved {count} color files to {path}", count=len(written), path=directory), 5000
+        )
+
     def _ask_export_path(
         self,
         title: str,
@@ -1929,6 +2176,9 @@ class MainWindow(QMainWindow):
         if not isinstance(result, TraceResult):
             self._error(t("Internal error: unexpected trace result."))
             return
+        if self._retrace_from_segmentation and self._retrace_many_colors:
+            warning = "Retracing more than 32 colors may merge similar colors; check the result."
+            result = replace(result, warnings=result.warnings + (warning,))
         self._remember_timing(result.elapsed_seconds)
         rebuild = not self._retrace_from_segmentation
         label = "Retrace" if self._retrace_from_segmentation else "Vectorize"
@@ -1960,11 +2210,18 @@ class MainWindow(QMainWindow):
             self._push_history(history_label)
         self._result = result
         svg = result.document.raw_svg
-        ok = self.vector_canvas.show_svg(svg) and self.side_by_side.right.show_svg(svg)
+        # A cut contour may enlarge the canvas; comparisons stay on the image canvas.
+        preview = canvas_svg(result.document)
+        preview_doc = (
+            result.document
+            if preview is svg
+            else parse_svg_document(preview, backend_name=result.document.backend_name)
+        )
+        ok = self.vector_canvas.show_svg(svg) and self.side_by_side.right.show_svg(preview)
         if not ok:
             self._error(t("The SVG was generated but Qt could not render it."))
             return
-        vector_pix = _svg_to_pixmap(svg, int(result.document.width), int(result.document.height))
+        vector_pix = _svg_to_pixmap(preview, int(preview_doc.width), int(preview_doc.height))
         self._vector_pixmap = vector_pix
         self._restore_compare_source()
         compare_source = self._palette_compare_pixmap or self._original_pixmap

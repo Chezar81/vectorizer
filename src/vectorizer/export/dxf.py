@@ -1,7 +1,7 @@
 """DXF export from SVG path data.
 
 Limitations (documented, not hidden):
-- Units are document pixels treated as DXF drawing units (1 unit = 1 px).
+- By default, document pixels are treated as DXF drawing units (1 unit = 1 px).
 - Lines mode linearizes curves to LWPOLYLINE (default 8 segments per span).
 - Spline mode writes cubic Bezier spans as SPLINE entities (degree 3) and
   straight spans as LINE. Fills and holes are still not represented.
@@ -22,6 +22,7 @@ from pathlib import Path
 from vectorizer.domain.document import VectorDocument, VectorPath
 from vectorizer.domain.settings import DxfCurveMode, DxfLineDensity
 from vectorizer.errors import ExportError
+from vectorizer.export.size import physical_size
 
 _COMMANDS = set("MmLlHhVvCcSsQqTtAaZz")
 
@@ -49,6 +50,7 @@ def export_dxf(
     flip_y: bool = True,
     curve_mode: DxfCurveMode | str = DxfCurveMode.LINES,
     line_density: DxfLineDensity | str | None = None,
+    width_mm: float | None = None,
 ) -> Path:
     path = Path(destination)
     if path.exists() and path.is_dir():
@@ -61,7 +63,7 @@ def export_dxf(
     if line_density is not None and mode == DxfCurveMode.LINES:
         curve_segments = dxf_line_samples(line_density)
     curve_segments = max(2, min(64, int(curve_segments)))
-    decimals = max(0, min(8, int(decimals)))
+    decimals = 8 if width_mm is not None else max(0, min(8, int(decimals)))
     height = float(document.height) or 0.0
 
     entities: list[str] = []
@@ -115,7 +117,17 @@ def export_dxf(
         version = "AC1015"
     elif mode == DxfCurveMode.LINES_AND_ARCS:
         version = "AC1015"
-    payload = _wrap_dxf(entities, version=version)
+    if width_mm is not None:
+        version = "AC1015"
+        physical_size(document, width_mm)
+        vx, vy, vw, vh = document.view_box or (0.0, 0.0, document.width, document.height)
+        scale = width_mm / vw
+        y_offset = vy + vh - height if flip_y else -vy
+        entities = [
+            _scale_entity(entity, scale, -vx, y_offset, max(decimals, 6))
+            for entity in entities
+        ]
+    payload = _wrap_dxf(entities, version=version, millimeters=width_mm is not None)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".vectorizer-", suffix=".dxf", dir=str(path.parent))
     try:
@@ -927,7 +939,25 @@ def _lwpolyline(
     return "\n".join(lines)
 
 
-def _wrap_dxf(entities: list[str], *, version: str = "AC1009") -> str:
+def _scale_entity(
+    entity: str, scale: float, x_offset: float, y_offset: float, decimals: int
+) -> str:
+    lines = entity.split("\n")
+    kind = lines[1]
+    for i in range(0, len(lines), 2):
+        code = lines[i]
+        if code in {"10", "11"}:
+            lines[i + 1] = _fmt((float(lines[i + 1]) + x_offset) * scale, decimals)
+        elif code in {"20", "21"}:
+            lines[i + 1] = _fmt((float(lines[i + 1]) + y_offset) * scale, decimals)
+        elif code == "40" and kind == "ARC":
+            lines[i + 1] = _fmt(float(lines[i + 1]) * scale, decimals)
+    return "\n".join(lines)
+
+
+def _wrap_dxf(
+    entities: list[str], *, version: str = "AC1009", millimeters: bool = False
+) -> str:
     header = f"""0
 SECTION
 2
@@ -939,7 +969,7 @@ $ACADVER
 9
 $INSUNITS
 70
-0
+{4 if millimeters else 0}
 0
 ENDSEC
 0

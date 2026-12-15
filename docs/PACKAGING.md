@@ -62,7 +62,8 @@ built on Windows.**
 
 Output: `dist/Vectorizer-<version>-windows-x64.zip` (contains `Vectorizer\Vectorizer.exe`).
 
-Or run the **Build Windows EXE** GitHub Action and download the artifact.
+Or run the **Build Windows EXE** GitHub Action. It smoke-tests raster-to-SVG
+conversion from the extracted ZIP before uploading the artifact.
 
 ## Linux .deb
 
@@ -101,9 +102,9 @@ Outputs:
 
 Install by opening the DMG and dragging **Vectorizer** into **Applications**.
 
-Unsigned builds are blocked by Gatekeeper until the user right-clicks the app and
-chooses **Open** once. Apple notarization / Developer ID signing is optional and
-not configured here.
+The app is not notarized. If Gatekeeper blocks it, review the download and
+follow [Apple's instructions for opening an app from an unidentified
+developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac).
 
 Optional nicer DMG layout: `brew install create-dmg` (the script falls back to
 `hdiutil`).
@@ -111,8 +112,9 @@ Optional nicer DMG layout: `brew install create-dmg` (the script falls back to
 ### From Linux / CI
 
 Push a `v*` tag or run the **Build macOS DMG** GitHub Action
-(`.github/workflows/build-macos-dmg.yml`). Download the arm64 and/or x86_64
-artifacts from the workflow artifacts.
+(`.github/workflows/build-macos-dmg.yml`). The workflow builds for Apple
+Silicon (arm64), verifies the version and architecture in the mounted DMG,
+and smoke-tests raster-to-SVG conversion before uploading the artifact.
 
 ```bash
 # Local check that the script refuses cross-builds:

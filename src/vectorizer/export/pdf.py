@@ -12,6 +12,7 @@ from PySide6.QtSvg import QSvgRenderer
 
 from vectorizer.domain.document import VectorDocument
 from vectorizer.errors import ExportError
+from vectorizer.export.size import physical_size
 
 
 def export_pdf(
@@ -19,6 +20,7 @@ def export_pdf(
     destination: str | Path,
     *,
     margin_pt: float = 0.0,
+    width_mm: float | None = None,
 ) -> Path:
     """Write a PDF whose page content is the SVG rendered by QSvgRenderer onto QPdfWriter.
 
@@ -38,6 +40,12 @@ def export_pdf(
 
     width = float(document.width) or float(renderer.defaultSize().width()) or 1.0
     height = float(document.height) or float(renderer.defaultSize().height()) or 1.0
+    if width_mm is not None:
+        width, height = physical_size(document, width_mm)
+        width *= 72.0 / 25.4
+        height *= 72.0 / 25.4
+        if width < 1.0 or height < 1.0:
+            raise ExportError("PDF dimensions must be at least one point (0.353 mm).")
 
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".vectorizer-", suffix=".pdf", dir=str(path.parent))
