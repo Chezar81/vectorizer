@@ -35,7 +35,9 @@ PY
 )"
 
 PKG_NAME="vectorizer"
-DEB_NAME="${PKG_NAME}_${VERSION}_${ARCH}.deb"
+DEB_VERSION="${VERSION}${DEB_REVISION:+-${DEB_REVISION}}"
+dpkg --validate-version "${DEB_VERSION}"
+DEB_NAME="${PKG_NAME}_${DEB_VERSION}_${ARCH}.deb"
 SPEC="${ROOT}/packaging/linux/vectorizer.spec"
 DIST="${ROOT}/dist"
 BUILD="${ROOT}/build"
@@ -102,14 +104,14 @@ INSTALLED_SIZE="$(du -sk "${STAGE}" | awk '{print $1}')"
 
 cat > "${STAGE}/DEBIAN/control" <<EOF
 Package: ${PKG_NAME}
-Version: ${VERSION}
+Version: ${DEB_VERSION}
 Section: graphics
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Maintainer: Christoph Rupprich <Chezar81@users.noreply.github.com>
 Homepage: https://github.com/Chezar81/vectorizer
-Depends: libc6, libxcb-cursor0 | libxcb-cursor0t64
+Depends: libc6, libglib2.0-0t64 | libglib2.0-0, libxcb-cursor0 | libxcb-cursor0t64
 Description: Offline raster-to-vector conversion
  Vectorizer turns bitmap images into editable SVG paths with a Qt desktop UI.
  Bundles Python, PySide6-Essentials, Pillow, and VTracer under /opt/vectorizer.

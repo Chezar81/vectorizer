@@ -75,14 +75,23 @@ Self-contained amd64 package (PyInstaller onedir under `/opt/vectorizer`):
 
 Output: `dist/vectorizer_<version>_amd64.deb`
 
+For a packaging-only update, use `DEB_REVISION=1 ./scripts/build-linux-deb.sh`
+to append `-1` to the Debian package version without changing the app version.
+
 ```bash
 sudo apt install ./dist/vectorizer_<version>_amd64.deb
 # remove later:
 sudo apt remove vectorizer
 ```
 
-Requires `dpkg-deb` (Debian / Ubuntu / Mint). Depends on `libxcb-cursor0` for Qt on
-X11. Inkscape remains optional for EPS only.
+Requires `dpkg-deb` (Debian / Ubuntu / Mint). The package bundles Python and Qt,
+but uses the system GLib/GIO stack so desktop modules such as GVfs can load
+against the libraries they were built for. APT installs GLib and Qt's X11
+cursor library if needed. Inkscape remains optional for EPS only.
+
+Build release packages on the oldest supported Linux base (Ubuntu 24.04 for
+Mint 22.x). Bundling Python does not remove the minimum system glibc version
+required by the build.
 
 ## macOS DMG
 

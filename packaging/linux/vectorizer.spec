@@ -17,6 +17,13 @@ ROOT = Path(SPECPATH).resolve().parents[1]
 SRC = ROOT / "src"
 ENTRY = Path(SPECPATH) / "entry.py"
 
+# System GIO modules (e.g. GVfs) need the host GLib stack, including its
+# dependencies: a bundled libmount can break even with the system libgio.
+HOST_GLIB_LIBRARY_STEMS = {
+    "libgio-2.0", "libglib-2.0", "libgmodule-2.0", "libgobject-2.0", "libgthread-2.0",
+    "libatomic", "libblkid", "libffi", "libmount", "libpcre2-8", "libselinux", "libz",
+}
+
 _helpers_path = ROOT / "packaging" / "pyi_helpers.py"
 _spec = importlib.util.spec_from_file_location("vectorizer_pyi_helpers", _helpers_path)
 _helpers = importlib.util.module_from_spec(_spec)
@@ -63,9 +70,12 @@ exe = EXE(
 
 coll = COLLECT(
     exe,
-    a.binaries,
     a.zipfiles,
-    a.datas,
+    [
+        entry
+        for entry in a.binaries + a.datas
+        if Path(entry[0]).name.partition(".so")[0] not in HOST_GLIB_LIBRARY_STEMS
+    ],
     strip=True,
     upx=False,
     upx_exclude=[],
