@@ -35,11 +35,11 @@ run from a virtualenv (see **Setup** below).
 
 ## Environment
 
-Developed and tested on:
+Current development and test environment:
 
-- Linux Mint 22.3 (Zena), Cinnamon, Ubuntu noble base
-- Desktop theme: **Mint-Y-Aqua** (accent `#1f9ede`)
-- Python 3.12.3 from the system interpreter
+- Linux Mint 27 (Adrien) with Cinnamon, based on Ubuntu 26.04 (Resolute)
+- GTK theme: **Mint-Y-Aqua**
+- Python 3.14.4 in a project-local virtual environment
 - CPU processing works without a GPU; CUDA acceleration is optional
 - No cloud APIs, accounts, telemetry, or runtime downloads
 
