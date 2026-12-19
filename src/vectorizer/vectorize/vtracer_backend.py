@@ -49,6 +49,19 @@ def _rgba_pixels(image: Image.Image) -> list[tuple[int, int, int, int]]:
 
 
 _SUPERSAMPLE_MAX_PIXELS = 1_200_000
+_VTRACER_OPTION_ORDER = (
+    "colormode",
+    "hierarchical",
+    "mode",
+    "filter_speckle",
+    "color_precision",
+    "layer_difference",
+    "corner_threshold",
+    "length_threshold",
+    "max_iterations",
+    "splice_threshold",
+    "path_precision",
+)
 _PATH_RE = re.compile(
     r'<path d="([^"]*)"([^>]*?)transform="translate\(([-\d.]+),([-\d.]+)\)"'
 )
@@ -208,18 +221,20 @@ class VTracerBackend:
                 (image.width * factor, image.height * factor), Image.Resampling.NEAREST
             )
             kwargs = _scaled_kwargs(kwargs, factor)
+        # VTracer 0.6.15 can crash parsing keywords on Python 3.14.
+        options = tuple(kwargs[name] for name in _VTRACER_OPTION_ORDER)
         try:
             if hasattr(_vtracer, "convert_raw_image_to_svg"):
                 svg_text = _vtracer.convert_raw_image_to_svg(
                     _image_png_bytes(source),
-                    img_format="png",
-                    **kwargs,
+                    "png",
+                    *options,
                 )
             else:  # pragma: no cover - older wheels only
                 svg_text = _vtracer.convert_pixels_to_svg(
                     _rgba_pixels(source),
                     source.size,
-                    **kwargs,
+                    *options,
                 )
         except Exception as exc:
             raise TraceError(f"VTracer failed: {exc}") from exc

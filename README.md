@@ -97,6 +97,10 @@ python -m vectorizer --batch path/to/images --outdir path/to/out --formats svg,p
 3. Export SVG / PDF / PNG / DXF; EPS if Inkscape is installed.
 4. **File → Batch process…** for folders (shared settings, collision policy, summary).
 
+For photos, including photos with overlaid lettering, try **High detail** in
+Automatic mode to keep more shades and smaller shapes. The result is editable
+vector artwork, not a lossless copy of the photo.
+
 The SVG, PDF, and DXF export dialogs optionally set a physical output size in
 millimeters, with width and height linked. Without this option the existing
 format-specific default dimensions are preserved. PNG remains pixel-based.

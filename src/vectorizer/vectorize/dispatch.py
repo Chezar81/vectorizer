@@ -98,6 +98,14 @@ def _trace_prepared(
         report(STAGE_ANALYZE, 0.08)
         analysis = _automatic_analysis(image, validated)
         auto = analysis.suggested
+        if (
+            analysis.content_kind.value == "photo"
+            and validated.apply_preprocess
+            and not (validated.target_colors or validated.palette or validated.palette_remaps)
+        ):
+            # Batch/default Automatic settings do not include the analyzer's
+            # recipe yet. Without a target they fall back to an artwork palette.
+            validated = replace(validated, target_colors=auto.target_colors)
     route_settings = (
         replace(validated, edge_treatment=auto.edge_treatment) if auto else validated
     )

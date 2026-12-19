@@ -85,6 +85,8 @@ class ImageMetrics:
     # Share of locally flat pixels that still drift over a few dozen pixels.
     # High for smooth gradients that a 12-color probe mistakes for flat art.
     slow_ramp: float
+    # Share of the probe covered by nearly uniform neighborhoods.
+    flat_interior_share: float
     # Share of near-neutral pixels that are close to black or white.
     binary_tone_fraction: float
     # Exact two-color images may contain colored or mid-tone inks.
@@ -229,7 +231,12 @@ def analyze_image(
     base = _settings_for_kind(kind, metrics)
     treatment = _edge_for_kind(kind, metrics)
     palette: tuple[str, ...] = ()
-    if treatment in {EdgeTreatment.BLENDED, EdgeTreatment.PHOTO}:
+    # Automatic photo tracing and segmentation use the full-resolution
+    # quantizer, not the small artwork palette suggested from a thumbnail.
+    if kind != ContentKind.PHOTO and treatment in {
+        EdgeTreatment.BLENDED,
+        EdgeTreatment.PHOTO,
+    }:
         # Only drop the paper color from the palette when knock-out will clear it;
         # otherwise white must stay so the blend tracer can keep paper as a fill.
         ignore = (
@@ -241,12 +248,12 @@ def analyze_image(
         count = suggestions.best
         ink_heavy = metrics.ink_outline_score >= 0.008
         # Cel / multi-fill scenes need more than 16 inks so teal phones and
-        # orange chairs stay distinct; photos stay capped lower for editability.
+        # orange chairs stay distinct.
         palette_cap = 32 if (kind == ContentKind.ILLUSTRATION and ink_heavy) else 16
         if treatment == EdgeTreatment.PHOTO and not (
             kind == ContentKind.ILLUSTRATION and ink_heavy
         ):
-            # True photos/gradients: keep the posterize budget editable.
+            # Gradients / un-inked artwork: keep the palette editable.
             # Never hard-cap at 12 — that merges walls/floors into white/olive.
             ink_budget = max(suggestions.best, min(16, max(12, metrics.palette_estimate)))
             count = min(16, ink_budget)
@@ -521,7 +528,7 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
     minority_ratio = _minority_color_ratio(rgb, unique)
     flat_mass, palette_estimate = _flat_mass_and_palette(rgb, unique, exact)
     ink_outline_score = _ink_outline_score(rgb, alpha if has_alpha else None)
-    slow_ramp = _slow_ramp_fraction(rgb)
+    slow_ramp, flat_interior_share = _tone_structure(rgb)
     binary_tone_fraction = _binary_tone_fraction(rgb)
     colors = rgb.getcolors(maxcolors=2) if exact and unique is not None and unique <= 2 else None
     two_color_has_non_binary_ink = bool(
@@ -554,6 +561,7 @@ def _compute_metrics(image: Image.Image) -> ImageMetrics:
         flat_mass=flat_mass,
         ink_outline_score=ink_outline_score,
         slow_ramp=slow_ramp,
+        flat_interior_share=flat_interior_share,
         binary_tone_fraction=binary_tone_fraction,
         two_color_has_non_binary_ink=two_color_has_non_binary_ink,
     )
@@ -679,21 +687,22 @@ def _minority_color_ratio(rgb: Image.Image, unique: int | None) -> float:
     return smallest / float(total)
 
 
-def _slow_ramp_fraction(rgb: Image.Image) -> float:
-    """Share of locally flat pixels that change modestly ~40 px away.
+def _tone_structure(rgb: Image.Image) -> tuple[float, float]:
+    """Return the shares of slow ramps and nearly uniform interiors.
 
     A topographic wash or a full-bleed blue ramp is flat inside a 5×5 window,
     so `flat_mass` treats it as solid ink and the blend tracer emits rectangles.
-    Hard logos stay near zero: away from an edge the colour does not drift.
+    Hard logos rarely drift away from edges; photos have fewer uniform interiors.
     """
     probe = _analysis_probe(rgb, max_side=256)
-    arr = np.asarray(probe, dtype=np.int16)
-    height, width = arr.shape[:2]
-    if height < 48 or width < 48:
-        return 0.0
     hi = np.asarray(probe.filter(ImageFilter.MaxFilter(5)), dtype=np.int16)
     lo = np.asarray(probe.filter(ImageFilter.MinFilter(5)), dtype=np.int16)
     local = (hi - lo).max(axis=2)
+    flat_share = float((local <= 6).mean())
+    height, width = local.shape
+    if height < 48 or width < 48:
+        return 0.0, flat_share
+    arr = np.asarray(probe, dtype=np.int16)
     shift = 40
     vertical = np.abs(arr[shift:, :, :] - arr[:-shift, :, :]).max(axis=2)
     horizontal = np.abs(arr[:, shift:, :] - arr[:, :-shift, :]).max(axis=2)
@@ -707,7 +716,7 @@ def _slow_ramp_fraction(rgb: Image.Image) -> float:
         horizontal,
     )
     slow = (local <= 10) & (delta >= 18) & (delta <= 120)
-    return float(slow.mean())
+    return float(slow.mean()), flat_share
 
 
 def _binary_tone_fraction(rgb: Image.Image) -> float:
@@ -1071,12 +1080,7 @@ def _edge_for_kind(kind: ContentKind, m: ImageMetrics) -> EdgeTreatment:
         return EdgeTreatment.HARD
     # Dense patterns / stipple: posterize via VTracer instead of cel-boundary
     # ink stacking (algo_improve Cursor/09 — photo_tc16 beat cel_boundary).
-    if (
-        kind == ContentKind.ILLUSTRATION
-        and m.edge_density >= 0.45
-        and m.ink_outline_score >= 0.05
-        and not (m.has_alpha and m.opaque_ratio < 0.92)
-    ):
+    if kind == ContentKind.ILLUSTRATION and _dense_ink_pattern(m):
         return EdgeTreatment.PHOTO
     # Busy megapixel cel/JPEG (flat_mass often 0.6–0.8, rich palette) → VTracer.
     # Simple flat cartoons (flat_mass≈0.99, tiny palette) stay on blend.
@@ -1095,6 +1099,14 @@ def _edge_for_kind(kind: ContentKind, m: ImageMetrics) -> EdgeTreatment:
         return EdgeTreatment.PHOTO
     # Logos / smaller illustrations keep the blend iso-contour path.
     return EdgeTreatment.BLENDED
+
+
+def _dense_ink_pattern(m: ImageMetrics) -> bool:
+    return (
+        m.edge_density >= 0.45
+        and m.ink_outline_score >= 0.05
+        and not (m.has_alpha and m.opaque_ratio < 0.92)
+    )
 
 
 def _exact_flat(m: ImageMetrics) -> bool:
@@ -1413,9 +1425,16 @@ def _classify(m: ImageMetrics) -> ContentKind:
 
     # Cel / cartoon with ink outlines — check before flat-logo so large scenes
     # with pink walls do not get the aggressive logo speckle recipe.
-    # Strong ink alone can certify cel art: rich JPEG scenes often report a
-    # collapsed flat_mass against a 12-colour probe even when fills are flat.
-    strong_ink = m.ink_outline_score >= 0.012
+    # Rich cel JPEGs can defeat the 12-colour probe even if their fills are
+    # uniform. Conversely, lettering and shadows in a photo can look like ink
+    # edges without the flat interiors that support a cel classification.
+    ink_on_texture = (
+        not m.has_alpha
+        and (unique is None or unique > 256)
+        and m.flat_interior_share < 0.25
+        and not _dense_ink_pattern(m)
+    )
+    strong_ink = m.ink_outline_score >= 0.012 and not ink_on_texture
     # Near-black canvas + sparse opaque mark is a logo/icon, not a cel scene.
     logo_matte = (
         m.background_rgb is not None
@@ -1425,6 +1444,7 @@ def _classify(m: ImageMetrics) -> ContentKind:
     )
     cel_like = (
         not logo_matte
+        and not ink_on_texture
         and m.ink_outline_score >= 0.008
         and m.corner_sharpness >= 0.40
         and m.fill_ratio >= 0.40
@@ -1890,11 +1910,7 @@ def _settings_for_kind(kind: ContentKind, m: ImageMetrics) -> TraceSettings:
         hard_flat = hard_flat or _exact_flat(m)
         rich_flat = _rich_soft_flat(m) and not hard_flat
         # Dense pattern / texture boards: quantize + VTracer (not cel ink).
-        pattern_heavy = (
-            m.edge_density >= 0.45
-            and m.ink_outline_score >= 0.05
-            and not (m.has_alpha and m.opaque_ratio < 0.92)
-        )
+        pattern_heavy = _dense_ink_pattern(m)
         # Transparent badges/crests stay on BlendTracer soft iso
         # (preserve_transparency disables hard_cel). Corner stays low so
         # letterforms keep sharp apexes; crack-edge is what caused ghost rings.
