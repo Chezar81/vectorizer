@@ -429,8 +429,11 @@ def mint_stylesheet(colors: ThemeColors) -> str:
     QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {{
         border-color: {accent};
     }}
+    /* Set the button widths without replacing Qt's arrow rendering. */
+    QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{
+        width: 18px;
+    }}
     QComboBox::drop-down {{
-        border: none;
         width: 22px;
     }}
     QComboBox QAbstractItemView {{
